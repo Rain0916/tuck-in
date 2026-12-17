@@ -2,6 +2,10 @@
 
 > 版本约定：当前基线为 **v1.0**（`package.json` 对应 `1.0.0`），后续每次功能或修复迭代按 `+0.1` 递增（`v1.1` → `v1.2` → `v1.3` …）。
 
+## v1.4
+- 桌面自动收纳新增启动巡检、修改后缀规则即时巡检与 15 秒轻量兜底巡检，确保所有已配后缀（含默认后缀）的桌面文件与快捷方式均能稳定自动收纳，不再漏掉启动前生成的文件。
+- 新增 Microsoft Store（Windows 商店）`AppX / MSIX` 专属构建配置、磁贴图标、中英双语隐私政策页与商店版合规适配。
+
 ## v1.3
 - 偏好设置底部接入 **爱发电支持**（`https://ifdian.net/a/tuckin`）与 **GitHub 开源主页**（`https://github.com/Rain0916/tuck-in`）快捷入口，通过系统默认浏览器安全打开。
 - 补齐 GitHub 开源配置（`.github/FUNDING.yml`、MIT `LICENSE`、完整 `README.md`）。

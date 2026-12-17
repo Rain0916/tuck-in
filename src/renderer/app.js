@@ -4807,6 +4807,11 @@
     const sVerEl = document.getElementById('settingsVersion');
     if (dVerEl) dVerEl.textContent = `v${ver}`;
     if (sVerEl) sVerEl.textContent = `Tuck In v${ver}`;
+    // In Microsoft Store AppX builds, keep Settings compliant by hiding third-party donation button
+    if (data.isWindowsStore) {
+      const afBtn = document.getElementById('btnOpenAfdian');
+      if (afBtn) afBtn.style.display = 'none';
+    }
     state.settings = data.settings;
     state.tags = data.tags || [];
     state.files = data.files || [];

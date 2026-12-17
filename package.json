@@ -1,7 +1,7 @@
 {
   "name": "tuck-in",
   "productName": "Tuck In",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "Rain0916",
   "homepage": "https://github.com/Rain0916/tuck-in",
   "repository": {
@@ -13,7 +13,8 @@
   "scripts": {
     "start": "electron .",
     "icons": "node assets/generate-icons.cjs",
-    "build:win": "electron-builder --win"
+    "build:win": "electron-builder --win",
+    "build:store": "electron-builder --win appx"
   },
   "dependencies": {
     "mammoth": "^1.8.0",
@@ -63,6 +64,24 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Tuck In",
       "runAfterFinish": true
+    },
+    "appx": {
+      "applicationId": "TuckIn",
+      "identityName": "Rain0916.TuckIn",
+      "publisher": "CN=182F1FC2-D63D-400B-9EC2-9D8D664F56D1",
+      "publisherDisplayName": "Rain0916",
+      "displayName": "Tuck In",
+      "backgroundColor": "#161616",
+      "languages": [
+        "zh-CN",
+        "zh-TW",
+        "en-US",
+        "ja-JP",
+        "ko-KR",
+        "de-DE",
+        "es-ES"
+      ],
+      "artifactName": "${productName}-Store-${version}.${ext}"
     }
   },
   "license": "MIT",

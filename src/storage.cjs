@@ -1367,6 +1367,27 @@ class DeskTagStorage {
     return { ok: true, tag: { ...tag, isDefault: DEFAULT_TAG_IDS.has(tag.id) } };
   }
 
+  findMatchedSuffixTag(filePath) {
+    const base = path.basename(filePath || '');
+    const ext = path.extname(base).toLowerCase();
+    if (!ext) return null;
+    const orderedTags = [
+      ...this.data.tags.filter(t => !DEFAULT_TAG_IDS.has(t.id)),
+      ...this.data.tags.filter(t => DEFAULT_TAG_IDS.has(t.id)),
+    ];
+    for (const t of orderedTags) {
+      const exts = parseExtensions(t.extensions || []);
+      if (exts.includes(ext)) return t.id;
+    }
+    // Bonus: if a custom tag name itself explicitly writes ".xxx", match it too!
+    for (const t of orderedTags) {
+      if (DEFAULT_TAG_IDS.has(t.id)) continue;
+      const nameExts = String(t.name || '').toLowerCase().match(/\.[a-z0-9_+-]{1,24}/g) || [];
+      if (nameExts.includes(ext)) return t.id;
+    }
+    return null;
+  }
+
   resolveAutoTagForFile(filePath, isDirectory = false, fallbackTagId = 'tag_red') {
     const validIds = new Set(this.data.tags.map(t => t.id));
     const fallback = validIds.has(fallbackTagId) ? fallbackTagId : (this.data.tags[0]?.id || null);
@@ -1374,22 +1395,8 @@ class DeskTagStorage {
     const ext = path.extname(base).toLowerCase();
 
     // Priority 1: Explicit suffix rules (custom tags checked first, then default tags using their edited suffix lists!)
-    if (ext) {
-      const orderedTags = [
-        ...this.data.tags.filter(t => !DEFAULT_TAG_IDS.has(t.id)),
-        ...this.data.tags.filter(t => DEFAULT_TAG_IDS.has(t.id)),
-      ];
-      for (const t of orderedTags) {
-        const exts = parseExtensions(t.extensions || []);
-        if (exts.includes(ext)) return t.id;
-      }
-      // Bonus: if a custom tag name itself explicitly writes ".xxx", match it too!
-      for (const t of orderedTags) {
-        if (DEFAULT_TAG_IDS.has(t.id)) continue;
-        const nameExts = String(t.name || '').toLowerCase().match(/\.[a-z0-9_+-]{1,24}/g) || [];
-        if (nameExts.includes(ext)) return t.id;
-      }
-    }
+    const matchedTag = this.findMatchedSuffixTag(filePath);
+    if (matchedTag) return matchedTag;
 
     // Directories without custom rule go to 归档备份 (or fallback)
     if (isDirectory && !APP_EXTS.has(ext)) {
@@ -1432,7 +1439,7 @@ class DeskTagStorage {
     return false;
   }
 
-  autoIngestDesktopPath(fullPath) {
+  autoIngestDesktopPath(fullPath, opts = {}) {
     if (isSamePath(this.desktopDir, this.data.settings.storageDir)) {
       return { ok: false, skipped: true };
     }
@@ -1441,7 +1448,11 @@ class DeskTagStorage {
 
     let isDir = false;
     try { isDir = fs.statSync(fullPath).isDirectory(); } catch { return { ok: false, skipped: true }; }
-    const tagId = this.resolveAutoTagForFile(fullPath, isDir, 'tag_red');
+    const matchedSuffixTag = isDir ? null : this.findMatchedSuffixTag(fullPath);
+    if (opts.requireMatchedSuffix && !matchedSuffixTag) {
+      return { ok: false, skipped: true };
+    }
+    const tagId = matchedSuffixTag || this.resolveAutoTagForFile(fullPath, isDir, 'tag_red');
     const tag = this.data.tags.find(t => t.id === tagId);
     const res = this.ingestExternalFiles([fullPath], tagId, 'move');
     return { ...res, tagId, tagName: tag?.name || '未归类', fileName: path.basename(fullPath) };

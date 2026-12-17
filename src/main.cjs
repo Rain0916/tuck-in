@@ -178,6 +178,7 @@ let fsWatchTimer = 0;
 const linkedWatchers = new Map();
 let linkedWatchTimer = 0;
 let desktopWatcher = null;
+let desktopSweepTimer = null;
 const pendingDesktopTimers = new Map();
 const recentlyRestoredPaths = new Map(); // normalizedPath -> expiresAtMs
 
@@ -607,6 +608,10 @@ function stopDesktopAutoWatcher() {
     try { desktopWatcher.close(); } catch {}
     desktopWatcher = null;
   }
+  if (desktopSweepTimer) {
+    clearInterval(desktopSweepTimer);
+    desktopSweepTimer = null;
+  }
   for (const t of pendingDesktopTimers.values()) clearTimeout(t);
   pendingDesktopTimers.clear();
 }
@@ -619,7 +624,7 @@ function setupDesktopAutoWatcher() {
   if (!desktopDir || !fs.existsSync(desktopDir)) return;
   if (normWatchKey(desktopDir) === normWatchKey(s.storageDir)) return;
 
-  const scheduleCheck = (fullPath, prevSize = -1, prevMtime = -1, stableCount = 0, attempts = 0) => {
+  const scheduleCheck = (fullPath, prevSize = -1, prevMtime = -1, stableCount = 0, attempts = 0, requireMatchedSuffix = false) => {
     const key = normWatchKey(fullPath);
     if (pendingDesktopTimers.has(key)) clearTimeout(pendingDesktopTimers.get(key));
 
@@ -642,7 +647,7 @@ function setupDesktopAutoWatcher() {
       if (prevSize === curSize && prevMtime === curMtime) {
         const nextStable = stableCount + 1;
         if (nextStable >= 1) {
-          const res = storage.autoIngestDesktopPath(fullPath);
+          const res = storage.autoIngestDesktopPath(fullPath, { requireMatchedSuffix });
           if (res?.ok && res.added?.length) {
             notifyRenderer('files:changed', { reason: 'desktop-auto' });
             notifyRenderer('desktop:auto-ingested', {
@@ -651,20 +656,40 @@ function setupDesktopAutoWatcher() {
             });
           } else if (attempts < 12 && res?.errors?.length) {
             // File might still be locked by writer/browser -> retry gently
-            scheduleCheck(fullPath, curSize, curMtime, 0, attempts + 1);
+            scheduleCheck(fullPath, curSize, curMtime, 0, attempts + 1, requireMatchedSuffix);
           }
           return;
         }
-        scheduleCheck(fullPath, curSize, curMtime, nextStable, attempts + 1);
+        scheduleCheck(fullPath, curSize, curMtime, nextStable, attempts + 1, requireMatchedSuffix);
         return;
       }
 
       if (attempts < 45) {
-        scheduleCheck(fullPath, curSize, curMtime, 0, attempts + 1);
+        scheduleCheck(fullPath, curSize, curMtime, 0, attempts + 1, requireMatchedSuffix);
       }
     }, 900);
 
     pendingDesktopTimers.set(key, timer);
+  };
+
+  // Sweep existing desktop files matching any configured suffix (including default tag suffixes like .lnk / .docx / .png / .mp4)
+  const sweepMatchingSuffixFiles = () => {
+    if (isQuitting || !storage.getSettings().autoWatchDesktop) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(desktopDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.isDirectory()) continue;
+      const fullPath = path.join(desktopDir, ent.name);
+      if (isRecentlyRestored(fullPath)) continue;
+      if (storage.shouldSkipAutoDesktopFile(fullPath)) continue;
+      if (!storage.findMatchedSuffixTag(fullPath)) continue;
+      if (pendingDesktopTimers.has(normWatchKey(fullPath))) continue;
+      scheduleCheck(fullPath, -1, -1, 0, 0, true);
+    }
   };
 
   try {
@@ -674,12 +699,16 @@ function setupDesktopAutoWatcher() {
       if (isRecentlyRestored(fullPath)) return;
       if (storage.shouldSkipAutoDesktopFile(fullPath)) return;
       if (!fs.existsSync(fullPath)) return;
-      scheduleCheck(fullPath, -1, -1, 0, 0);
+      scheduleCheck(fullPath, -1, -1, 0, 0, false);
     });
     desktopWatcher.on('error', () => {});
   } catch (err) {
     console.warn('[DeskTag] desktop auto-watcher unavailable:', err?.message || err);
   }
+
+  // Run an initial sweep shortly after startup/toggle, plus a lightweight 15s safety-net sweep
+  setTimeout(sweepMatchingSuffixFiles, 1200);
+  desktopSweepTimer = setInterval(sweepMatchingSuffixFiles, 15000);
 }
 
 function applySystemIntegration() {
@@ -1077,6 +1106,7 @@ function createOverlayWindow() {
 function registerIpc() {
   ipcMain.handle('app:init', () => ({
     appVersion: getDisplayVersion(),
+    isWindowsStore: Boolean(process.windowsStore),
     settings: storage.getSettings(),
     tags: storage.getTags(),
     files: storage.listFiles(),
@@ -1296,16 +1326,19 @@ function registerIpc() {
 
   ipcMain.handle('tags:add-custom', (_ev, { color, name, extensions }) => {
     const tag = storage.addCustomTag(color, name, extensions);
+    setupDesktopAutoWatcher();
     return { ok: true, tag, tags: storage.getTags() };
   });
 
   ipcMain.handle('tags:set-extensions', (_ev, { tagId, extensions }) => {
     const res = storage.setTagExtensions(tagId, extensions);
+    setupDesktopAutoWatcher();
     return { ...res, tags: storage.getTags() };
   });
 
   ipcMain.handle('tags:reset-extensions', (_ev, { tagId }) => {
     const res = storage.resetTagExtensions(tagId);
+    setupDesktopAutoWatcher();
     return { ...res, tags: storage.getTags() };
   });
 
