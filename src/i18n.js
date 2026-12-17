@@ -404,7 +404,7 @@
     en: {
       pin: 'Pin',
       settings: 'Settings',
-      searchPlaceholder: 'Instant full-disk search (Everything-style)...',
+      searchPlaceholder: 'Instant full-disk search...',
       searchTitle: 'Full-Disk Search',
       searchReindex: 'Reindex',
       searchIndexing: 'Indexing',
@@ -588,7 +588,7 @@
     ja: {
       pin: '固定',
       settings: '環境設定',
-      searchPlaceholder: '全ドライブ高速検索（Everything 風）...',
+      searchPlaceholder: '全ドライブ高速検索...',
       searchTitle: '全ドライブ検索',
       searchReindex: '再インデックス',
       searchIndexing: '構築中',
