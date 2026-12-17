@@ -15,6 +15,19 @@
 
 ---
 
+## 界面预览
+
+### 1. 边缘悬浮收纳箱 & 全格式离线封面预览
+![Tuck In 主界面与文件封面预览](./docs/screenshots/01-main-organizer.png)
+
+### 2. 内置万年历（含农历节日）与每日待办定时提醒
+![Tuck In 万年历与每日待办提醒](./docs/screenshots/02-calendar-todo.png)
+
+### 3. 极简偏好设置（7 国语言 / 目录管理 / 触发规则 / 后缀收纳）
+![Tuck In 偏好设置面板](./docs/screenshots/03-settings-panel.png)
+
+---
+
 ## 核心特性
 
 - **三向边缘静默唤出 & 防误触**
