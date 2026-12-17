@@ -1,7 +1,14 @@
 # Tuck In（进来）
 
-> 专为 **Windows** 打造的轻量桌面边缘悬浮文件收纳、全盘秒搜与万年历提醒工具。  
-> 平时静默驻留右下角系统托盘，鼠标滑到屏幕边缘自动滑出，移开快速收回，还你一块干干净净的电脑桌面。
+[![Release](https://img.shields.io/github/v/release/Rain0916/tuck-in?label=Windows%20安装包&color=22c55e&style=flat-square)](https://github.com/Rain0916/tuck-in/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Rain0916/tuck-in/total?label=总下载量&color=3b82f6&style=flat-square)](https://github.com/Rain0916/tuck-in/releases)
+[![Stars](https://img.shields.io/github/stars/Rain0916/tuck-in?label=点亮%20Star&style=flat-square&color=eab308)](https://github.com/Rain0916/tuck-in/stargazers)
+[![License](https://img.shields.io/github/license/Rain0916/tuck-in?label=开源协议&color=64748b&style=flat-square)](./LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-262626?style=flat-square)](https://github.com/Rain0916/tuck-in/releases/latest)
+
+> 专为 **Windows 10 / 11** 打造的免费开源 **桌面边缘悬浮文件收纳、桌面整理、全盘秒搜、离线快速预览与万年历提醒工具**。  
+> 平时静默驻留右下角系统托盘，鼠标滑到屏幕边缘自动滑出，移开快速收回，还你一块干干净净的电脑桌面。  
+> 🌐 **官方介绍页**：[https://rain0916.github.io/tuck-in/](https://rain0916.github.io/tuck-in/)
 
 > ⭐ **如果 Tuck In 帮到了你，请一定要点击页面右上角的 `Star` 给项目点一颗星星！**  
 > 开源独立软件没有商业推广，你的每一颗 **⭐ Star（星星）** 都能让更多需要的朋友看到它，也是我们持续免费更新的最大动力，万分感谢！
@@ -18,13 +25,13 @@
 ## 界面预览
 
 ### 1. 边缘悬浮收纳箱 & 全格式离线封面预览
-![Tuck In 主界面与文件封面预览](./docs/screenshots/01-main-organizer.png)
+![Tuck In Windows 桌面边缘悬浮收纳主界面与文件封面预览](./docs/screenshots/01-main-organizer.png)
 
 ### 2. 内置万年历（含农历节日）与每日待办定时提醒
-![Tuck In 万年历与每日待办提醒](./docs/screenshots/02-calendar-todo.png)
+![Tuck In 内置万年历与每日待办定时提醒面板](./docs/screenshots/02-calendar-todo.png)
 
 ### 3. 极简偏好设置（7 国语言 / 目录管理 / 触发规则 / 后缀收纳）
-![Tuck In 偏好设置面板](./docs/screenshots/03-settings-panel.png)
+![Tuck In 偏好设置与自定义收纳规则面板](./docs/screenshots/03-settings-panel.png)
 
 ---
 
@@ -47,6 +54,21 @@
   - 可在设置中自由开关；支持农历与节日显示、每日待办打卡、到点右下角深灰磨砂提醒卡片 + 轻柔提示音（支持直接点「已完成」「推迟 10 分钟」「查看日历」）。
 - **7 国语言 & 换机配置迁移**
   - 支持简体中文、繁體中文、English、日本語、한국어、Deutsch、Español 实时切换；支持一键导出/导入个人配置文件。
+
+---
+
+## English Overview
+
+**Tuck In** is a free, open-source **Windows 10 / 11 desktop file organizer, instant full-disk file searcher, offline Quick Look viewer, and calendar reminder utility**.
+
+- **Edge-Docked Silent Drawer**: Lives quietly in the system tray and slides out smoothly from the left, right, or top screen edge (with fullscreen/maximized anti-misclick guards and `Alt + Space` global hotkey).
+- **Millisecond Full-Disk Search**: Multi-threaded local disk indexer with space-separated keywords, drive filtering, type pills, keyboard navigation, and direct drag-out to any app.
+- **One-Click Desktop Cleanup & Auto-Rules**: Organize desktop files and shortcuts by custom `.xxx` extension tags, link local folders with zero copying, and restore items anytime.
+- **Offline Quick Look Preview (`Space`)**: Preview PDF (with CJK fonts), `.docx`, `.xlsx`/`.xls`/`.csv`, `.pptx`, images, audio, and video locally without external apps.
+- **Perpetual Calendar & Floating Reminders**: Built-in daily checklist with subtle desktop toast cards, soft chime, Done/Snooze 10m actions, and 7 languages (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `de`, `es`).
+
+⭐ **Like Tuck In? Please give this repository a Star on GitHub** — it helps more Windows users discover this free open-source tool!  
+📥 **[Download the latest Windows Installer (.exe)](https://github.com/Rain0916/tuck-in/releases/latest)**
 
 ---
 

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://rain0916.github.io/tuck-in/sitemap.xml
