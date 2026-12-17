@@ -147,7 +147,9 @@ class GlobalSearchEngine {
     this.status.truncated = false;
     this._emitStatus();
 
-    const workerPath = path.join(__dirname, 'search-worker.cjs');
+    const rawWorkerPath = path.join(__dirname, 'search-worker.cjs');
+    const unpackedWorkerPath = rawWorkerPath.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+    const workerPath = fs.existsSync(unpackedWorkerPath) ? unpackedWorkerPath : rawWorkerPath;
     const worker = new Worker(workerPath, {
       workerData: {
         priorityRoots: this.getPriorityRoots(),

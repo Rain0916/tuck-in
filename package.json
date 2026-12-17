@@ -29,7 +29,8 @@
     "productName": "Tuck In",
     "asar": true,
     "asarUnpack": [
-      "assets/**/*"
+      "assets/**/*",
+      "src/search-worker.cjs"
     ],
     "directories": {
       "output": "dist",
