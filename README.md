@@ -17,7 +17,7 @@
 
 普通用户无需任何环境配置，直接下载安装包双击安装即可使用：
 
-- 👉 **[前往 GitHub Releases 下载最新 Windows 安装包（`Tuck In-Setup-1.4.0.exe`）](https://github.com/Rain0916/tuck-in/releases/latest)**
+- 👉 **[前往 GitHub Releases 下载最新 Windows 安装包（`Tuck In-Setup-1.5.0.exe`）](https://github.com/Rain0916/tuck-in/releases/latest)**
 - 支持自定义安装路径、创建桌面快捷方式与开机静默自启；以后覆盖安装新版不会丢失你的标签、配置与已收纳文件。
 
 ---

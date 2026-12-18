@@ -163,15 +163,25 @@ function safeMoveSync(src, dest) {
     fs.renameSync(src, dest);
     return dest;
   } catch (err) {
-    if (err && (err.code === 'EXDEV' || err.code === 'EPERM' || err.code === 'EBUSY')) {
+    // Only fall back to copy+remove for cross-device moves (EXDEV).
+    // Never copy on EBUSY/EPERM (e.g., WPS/Office still holding the file open),
+    // otherwise retries would create duplicate copies in the vault!
+    if (err && err.code === 'EXDEV') {
       const srcStat = fs.lstatSync(src);
       copyRecursiveSync(src, dest);
       // Verify copied target exists (and matches size for regular files) before removing source
       const dstStat = fs.lstatSync(dest);
       if (srcStat.isFile() && dstStat.size !== srcStat.size) {
+        try { fs.rmSync(dest, { recursive: true, force: true }); } catch {}
         throw new Error('跨盘复制校验未通过，已保留原文件');
       }
-      fs.rmSync(src, { recursive: true, force: true });
+      try {
+        fs.rmSync(src, { recursive: true, force: true });
+      } catch (rmErr) {
+        // Source is still locked -> roll back the copied target so zero duplicates are left behind
+        try { fs.rmSync(dest, { recursive: true, force: true }); } catch {}
+        throw rmErr;
+      }
       return dest;
     }
     throw err;
