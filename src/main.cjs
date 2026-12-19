@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const {
   app,
@@ -178,8 +179,12 @@ let fsWatchTimer = 0;
 const linkedWatchers = new Map();
 let linkedWatchTimer = 0;
 let desktopWatcher = null;
+let publicDesktopWatcher = null;
 let desktopSweepTimer = null;
 const pendingDesktopTimers = new Map();
+const pendingPublicCleanupPaths = new Set();
+const dismissedPublicPaths = new Set();
+let publicCleanupPromptTimer = null;
 const recentlyRestoredPaths = new Map(); // normalizedPath -> expiresAtMs
 
 // Overlay & edge-trigger state
@@ -603,14 +608,72 @@ function isRecentlyRestored(fullPath) {
   return recentlyRestoredPaths.has(normWatchKey(fullPath));
 }
 
+async function elevateRemovePublicDesktopFiles(rawPaths) {
+  if (process.platform !== 'win32' || !storage) return { removedCount: 0, canceled: false };
+  const publicDesktop = storage.getPublicDesktopDir();
+  const safeTargets = [...new Set((rawPaths || []).filter(Boolean))].filter(p => {
+    if (!publicDesktop || !fs.existsSync(p)) return false;
+    const rel = path.relative(path.resolve(publicDesktop), path.resolve(p));
+    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+  });
+  if (!safeTargets.length) return { removedCount: 0, canceled: false };
+
+  let removedCount = 0;
+  let canceled = false;
+  lockOpen = true;
+  const tmpScript = path.join(os.tmpdir(), `desktag-pubclean-${Date.now()}.ps1`);
+  const tmpList = path.join(os.tmpdir(), `desktag-pubclean-${Date.now()}.json`);
+  try {
+    fs.writeFileSync(tmpList, JSON.stringify(safeTargets), 'utf8');
+    const psBody = [
+      '$ErrorActionPreference = "SilentlyContinue"',
+      `$items = Get-Content -LiteralPath '${tmpList.replace(/'/g, "''")}' -Encoding UTF8 | ConvertFrom-Json`,
+      'foreach ($p in $items) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } }',
+    ].join('\r\n');
+    // UTF-8 with BOM so Windows PowerShell 5.1 reads Chinese paths accurately
+    fs.writeFileSync(tmpScript, '\uFEFF' + psBody, 'utf8');
+
+    const elevatedCmd = `Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${tmpScript.replace(/'/g, "''")}')`;
+    await new Promise(resolve => {
+      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevatedCmd], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.on('exit', () => resolve());
+      child.on('error', () => resolve());
+    });
+
+    for (const p of safeTargets) {
+      if (!fs.existsSync(p)) removedCount++;
+    }
+    if (removedCount < safeTargets.length) canceled = true;
+    if (removedCount > 0) refreshWinDesktopShell();
+  } catch {
+    canceled = true;
+  } finally {
+    try { fs.unlinkSync(tmpScript); } catch {}
+    try { fs.unlinkSync(tmpList); } catch {}
+    lockOpen = false;
+  }
+  return { removedCount, canceled };
+}
+
 function stopDesktopAutoWatcher() {
   if (desktopWatcher) {
     try { desktopWatcher.close(); } catch {}
     desktopWatcher = null;
   }
+  if (publicDesktopWatcher) {
+    try { publicDesktopWatcher.close(); } catch {}
+    publicDesktopWatcher = null;
+  }
   if (desktopSweepTimer) {
     clearInterval(desktopSweepTimer);
     desktopSweepTimer = null;
+  }
+  if (publicCleanupPromptTimer) {
+    clearTimeout(publicCleanupPromptTimer);
+    publicCleanupPromptTimer = null;
   }
   for (const t of pendingDesktopTimers.values()) clearTimeout(t);
   pendingDesktopTimers.clear();
@@ -692,6 +755,68 @@ function setupDesktopAutoWatcher() {
     }
   };
 
+  // Public Desktop auto-watch: copy matching shortcuts into Tuck In, then show a 1-click UAC cleanup card
+  const publicDesktopDir = storage.getPublicDesktopDir();
+  const queuePublicCleanupCard = () => {
+    if (publicCleanupPromptTimer) clearTimeout(publicCleanupPromptTimer);
+    publicCleanupPromptTimer = setTimeout(() => {
+      publicCleanupPromptTimer = null;
+      if (isQuitting || !storage.getSettings().autoWatchDesktop) return;
+      const activePaths = [...pendingPublicCleanupPaths].filter(p => fs.existsSync(p) && !dismissedPublicPaths.has(normWatchKey(p)));
+      pendingPublicCleanupPaths.clear();
+      if (!activePaths.length) return;
+      for (const p of activePaths) pendingPublicCleanupPaths.add(p);
+      const firstBase = path.basename(activePaths[0]);
+      const msgText = activePaths.length === 1
+        ? `已将公用桌面「${firstBase}」自动收入收纳箱，是否授权移出桌面？`
+        : `已将公用桌面 ${activePaths.length} 个新项目（${firstBase} 等）自动收入收纳箱，是否一键授权移出桌面？`;
+      enqueueReminder({
+        id: `__pubdesk_${Date.now()}`,
+        kind: 'public-desktop',
+        paths: activePaths,
+        dateStr: 'C:\\Users\\Public\\Desktop',
+        remindTime: '需管理员授权',
+        text: msgText,
+        playSound: false,
+        labels: {
+          title: 'Tuck In · 公用桌面自动收纳',
+          done: '授权移出桌面',
+          snooze: '暂不移出',
+        },
+      }, { skipOsToast: true });
+    }, 1200);
+  };
+
+  const handlePublicDesktopPath = (fullPath, requireMatchedSuffix = true) => {
+    if (isQuitting || !storage.getSettings().autoWatchDesktop) return;
+    if (!fullPath || !fs.existsSync(fullPath)) return;
+    const key = normWatchKey(fullPath);
+    if (isRecentlyRestored(fullPath) || dismissedPublicPaths.has(key)) return;
+    if (storage.shouldSkipAutoDesktopFile(fullPath)) return;
+    if (requireMatchedSuffix && !storage.findMatchedSuffixTag(fullPath)) return;
+    const res = storage.autoIngestPublicDesktopPath(fullPath, { requireMatchedSuffix });
+    if (res?.ok) {
+      if (res.copied) {
+        notifyRenderer('files:changed', { reason: 'public-desktop-auto' });
+      }
+      if (!pendingPublicCleanupPaths.has(fullPath)) {
+        pendingPublicCleanupPaths.add(fullPath);
+        queuePublicCleanupCard();
+      }
+    }
+  };
+
+  const sweepPublicDesktopFiles = () => {
+    if (!publicDesktopDir || !fs.existsSync(publicDesktopDir)) return;
+    if (isQuitting || !storage.getSettings().autoWatchDesktop) return;
+    let entries = [];
+    try { entries = fs.readdirSync(publicDesktopDir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (ent.isDirectory()) continue;
+      handlePublicDesktopPath(path.join(publicDesktopDir, ent.name), true);
+    }
+  };
+
   try {
     desktopWatcher = fs.watch(desktopDir, { recursive: false }, (_eventType, filename) => {
       if (!filename || isQuitting) return;
@@ -706,9 +831,26 @@ function setupDesktopAutoWatcher() {
     console.warn('[DeskTag] desktop auto-watcher unavailable:', err?.message || err);
   }
 
+  if (publicDesktopDir && fs.existsSync(publicDesktopDir)) {
+    try {
+      publicDesktopWatcher = fs.watch(publicDesktopDir, { recursive: false }, (_eventType, filename) => {
+        if (!filename || isQuitting) return;
+        const fullPath = path.join(publicDesktopDir, String(filename));
+        setTimeout(() => handlePublicDesktopPath(fullPath, true), 900);
+      });
+      publicDesktopWatcher.on('error', () => {});
+    } catch {}
+  }
+
   // Run an initial sweep shortly after startup/toggle, plus a lightweight 15s safety-net sweep
-  setTimeout(sweepMatchingSuffixFiles, 1200);
-  desktopSweepTimer = setInterval(sweepMatchingSuffixFiles, 15000);
+  setTimeout(() => {
+    sweepMatchingSuffixFiles();
+    sweepPublicDesktopFiles();
+  }, 1500);
+  desktopSweepTimer = setInterval(() => {
+    sweepMatchingSuffixFiles();
+    sweepPublicDesktopFiles();
+  }, 15000);
 }
 
 function applySystemIntegration() {
@@ -1265,6 +1407,28 @@ function registerIpc() {
     advanceOrCloseReminder();
   });
 
+  ipcMain.on('reminder:clean-public', async (_ev, { paths = [] } = {}) => {
+    advanceOrCloseReminder();
+    const list = Array.isArray(paths) ? paths : [];
+    for (const p of list) pendingPublicCleanupPaths.delete(p);
+    const out = await elevateRemovePublicDesktopFiles(list);
+    if (out.canceled) {
+      // If user clicked No on UAC, don't immediately re-nag in this session
+      for (const p of list) {
+        if (fs.existsSync(p)) dismissedPublicPaths.add(normWatchKey(p));
+      }
+    }
+  });
+
+  ipcMain.on('reminder:dismiss-public', (_ev, { paths = [] } = {}) => {
+    const list = Array.isArray(paths) ? paths : [];
+    for (const p of list) {
+      pendingPublicCleanupPaths.delete(p);
+      dismissedPublicPaths.add(normWatchKey(p));
+    }
+    advanceOrCloseReminder();
+  });
+
   ipcMain.handle('config:export', async () => {
     lockOpen = true;
     try {
@@ -1580,50 +1744,9 @@ function registerIpc() {
 
     // On Windows, remove already-copied Public Desktop shortcuts via ONE official UAC elevation prompt
     if (process.platform === 'win32' && res?.ok && Array.isArray(res.pendingAdminRemovals) && res.pendingAdminRemovals.length) {
-      const publicDesktop = storage.getPublicDesktopDir();
-      const safeTargets = res.pendingAdminRemovals.filter(p => {
-        if (!publicDesktop || !fs.existsSync(p)) return false;
-        const rel = path.relative(path.resolve(publicDesktop), path.resolve(p));
-        return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
-      });
-      if (safeTargets.length) {
-        lockOpen = true;
-        const tmpScript = path.join(os.tmpdir(), `desktag-pubclean-${Date.now()}.ps1`);
-        const tmpList = path.join(os.tmpdir(), `desktag-pubclean-${Date.now()}.json`);
-        try {
-          fs.writeFileSync(tmpList, JSON.stringify(safeTargets), 'utf8');
-          const psBody = [
-            '$ErrorActionPreference = "SilentlyContinue"',
-            `$items = Get-Content -LiteralPath '${tmpList.replace(/'/g, "''")}' -Encoding UTF8 | ConvertFrom-Json`,
-            'foreach ($p in $items) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } }',
-          ].join('\r\n');
-          // UTF-8 with BOM so Windows PowerShell 5.1 reads Chinese paths accurately
-          fs.writeFileSync(tmpScript, '\uFEFF' + psBody, 'utf8');
-
-          const elevatedCmd = `Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${tmpScript.replace(/'/g, "''")}')`;
-          await new Promise(resolve => {
-            const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevatedCmd], {
-              stdio: 'ignore',
-              windowsHide: true,
-            });
-            child.on('exit', () => resolve());
-            child.on('error', () => resolve());
-          });
-
-          for (const p of safeTargets) {
-            if (!fs.existsSync(p)) publicRemovedCount++;
-          }
-          if (publicRemovedCount < safeTargets.length) {
-            uacCanceled = true;
-          }
-        } catch {
-          uacCanceled = true;
-        } finally {
-          try { fs.unlinkSync(tmpScript); } catch {}
-          try { fs.unlinkSync(tmpList); } catch {}
-          lockOpen = false;
-        }
-      }
+      const elev = await elevateRemovePublicDesktopFiles(res.pendingAdminRemovals);
+      publicRemovedCount = elev.removedCount;
+      uacCanceled = elev.canceled;
     }
 
     return {
@@ -1634,6 +1757,194 @@ function registerIpc() {
       tags: storage.getTags(),
     };
   });
+
+  // Windows native PE icon extractor fallback (handles modern PNG-compressed / high-DPI .exe icons
+  // where Electron's app.getFileIcon returns the generic white-blue Windows executable icon).
+  let genericExeIconPngBuf = undefined;
+  async function getGenericExeIconPng() {
+    if (genericExeIconPngBuf !== undefined) return genericExeIconPngBuf;
+    if (process.platform !== 'win32' || typeof app.getFileIcon !== 'function') {
+      genericExeIconPngBuf = null;
+      return null;
+    }
+    try {
+      const rundll = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'rundll32.exe');
+      if (fs.existsSync(rundll)) {
+        const ic = await app.getFileIcon(rundll, { size: 'large' });
+        if (ic && !ic.isEmpty()) {
+          genericExeIconPngBuf = ic.toPNG();
+          return genericExeIconPngBuf;
+        }
+      }
+    } catch {}
+    genericExeIconPngBuf = null;
+    return null;
+  }
+
+  const iconCacheDir = path.join(app.getPath('userData'), 'icon-cache');
+  const winIconBatchQueue = [];
+  let winIconBatchTimer = null;
+
+  function flushWinIconBatch() {
+    winIconBatchTimer = null;
+    if (!winIconBatchQueue.length) return;
+    const batch = winIconBatchQueue.splice(0, 32);
+    if (winIconBatchQueue.length) {
+      winIconBatchTimer = setTimeout(flushWinIconBatch, 20);
+    }
+
+    // Deduplicate concurrent requests for the same outFile
+    const uniqueItems = [];
+    const waitersByOut = new Map();
+    for (const item of batch) {
+      if (!waitersByOut.has(item.outFile)) {
+        waitersByOut.set(item.outFile, []);
+        uniqueItems.push({ path: item.targetPath, index: item.iconIndex || 0, outFile: item.outFile });
+      }
+      waitersByOut.get(item.outFile).push(item.resolve);
+    }
+
+    try {
+      fs.mkdirSync(iconCacheDir, { recursive: true });
+    } catch {}
+
+    const manifestPath = path.join(os.tmpdir(), `tuckin-icons-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`);
+    try {
+      fs.writeFileSync(manifestPath, JSON.stringify(uniqueItems), 'utf8');
+    } catch {
+      for (const resolvers of waitersByOut.values()) {
+        for (const r of resolvers) r(null);
+      }
+      return;
+    }
+
+    const psScript = `
+$ErrorActionPreference = 'SilentlyContinue'
+$code = @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+
+public static class TuckInIconExtractor {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int PrivateExtractIcons(
+        string lpszFile, int nIconIndex, int cxIcon, int cyIcon,
+        IntPtr[] phicon, int[] piconid, int nIcons, int flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool DestroyIcon(IntPtr hIcon);
+
+    public static bool ExtractToPng(string filePath, int iconIndex, string outFile) {
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return false;
+        IntPtr[] hIcons = new IntPtr[1];
+        int[] ids = new int[1];
+        int count = PrivateExtractIcons(filePath, iconIndex, 128, 128, hIcons, ids, 1, 0);
+        if (count > 0 && hIcons[0] != IntPtr.Zero) {
+            try {
+                using (Icon ic = Icon.FromHandle(hIcons[0]))
+                using (Bitmap bmp = ic.ToBitmap()) {
+                    bmp.Save(outFile, ImageFormat.Png);
+                    return true;
+                }
+            } finally {
+                DestroyIcon(hIcons[0]);
+            }
+        }
+        try {
+            using (Icon ic = Icon.ExtractAssociatedIcon(filePath)) {
+                if (ic == null) return false;
+                using (Bitmap bmp = ic.ToBitmap()) {
+                    bmp.Save(outFile, ImageFormat.Png);
+                    return true;
+                }
+            }
+        } catch {
+            return false;
+        }
+    }
+}
+'@
+Add-Type -TypeDefinition $code -ReferencedAssemblies System.Drawing
+$raw = [System.IO.File]::ReadAllText('${manifestPath.replace(/'/g, "''")}', [System.Text.Encoding]::UTF8)
+$items = $raw | ConvertFrom-Json
+if ($items -isnot [System.Array]) { $items = @($items) }
+foreach ($it in $items) {
+    [void][TuckInIconExtractor]::ExtractToPng([string]$it.path, [int]$it.index, [string]$it.outFile)
+}
+`;
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+    const child = spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-EncodedCommand',
+      encoded,
+    ], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+
+    let settled = false;
+    const finishAll = () => {
+      if (settled) return;
+      settled = true;
+      try { fs.unlinkSync(manifestPath); } catch {}
+      for (const [outFile, resolvers] of waitersByOut.entries()) {
+        let dataUrl = null;
+        try {
+          if (fs.existsSync(outFile)) {
+            const buf = fs.readFileSync(outFile);
+            if (buf && buf.length > 64) {
+              dataUrl = `data:image/png;base64,${buf.toString('base64')}`;
+            }
+          }
+        } catch {}
+        for (const r of resolvers) r(dataUrl);
+      }
+    };
+
+    const killTimer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finishAll();
+    }, 8000);
+
+    child.on('error', () => {
+      clearTimeout(killTimer);
+      finishAll();
+    });
+    child.on('exit', () => {
+      clearTimeout(killTimer);
+      finishAll();
+    });
+  }
+
+  function extractWinNativeIconDataUrl(targetPath, iconIndex = 0) {
+    if (process.platform !== 'win32' || !targetPath) return Promise.resolve(null);
+    let st;
+    try { st = fs.statSync(targetPath); } catch { return Promise.resolve(null); }
+    const hash = crypto
+      .createHash('md5')
+      .update(`${targetPath.toLowerCase()}|${iconIndex || 0}|${st.size}|${Math.floor(st.mtimeMs)}`)
+      .digest('hex');
+    const outFile = path.join(iconCacheDir, `${hash}.png`);
+    try {
+      if (fs.existsSync(outFile)) {
+        const buf = fs.readFileSync(outFile);
+        if (buf && buf.length > 64) {
+          return Promise.resolve(`data:image/png;base64,${buf.toString('base64')}`);
+        }
+      }
+    } catch {}
+    return new Promise(resolve => {
+      winIconBatchQueue.push({ targetPath, iconIndex: iconIndex || 0, outFile, resolve });
+      if (!winIconBatchTimer) {
+        winIconBatchTimer = setTimeout(flushWinIconBatch, 40);
+      }
+    });
+  }
 
   ipcMain.handle('files:thumbnail', async (_ev, { fullPath, mtimeMs, category }) => {
     if (!fullPath || !fs.existsSync(fullPath)) return null;
@@ -1658,7 +1969,7 @@ function registerIpc() {
           return url;
         }
 
-        const tryLoadIconPath = async candidatePath => {
+        const tryLoadIconPath = async (candidatePath, iconIndex = 0) => {
           const expanded = expandWinEnv(candidatePath || '').trim().replace(/^"|"$/g, '');
           if (!expanded || !fs.existsSync(expanded)) return null;
           const cExt = path.extname(expanded).toLowerCase();
@@ -1666,13 +1977,31 @@ function registerIpc() {
             const img = nativeImage.createFromPath(expanded);
             if (img && !img.isEmpty()) return img.toDataURL();
           }
-          if (typeof app.getFileIcon === 'function') {
+          const isWinPeBinary = process.platform === 'win32' && ['.exe', '.dll', '.scr', '.cpl'].includes(cExt);
+          let fallbackDataUrl = null;
+          if (typeof app.getFileIcon === 'function' && !(isWinPeBinary && iconIndex > 0)) {
             try {
               const icon = await app.getFileIcon(expanded, { size: 'large' });
-              if (icon && !icon.isEmpty()) return icon.toDataURL();
+              if (icon && !icon.isEmpty()) {
+                if (isWinPeBinary && path.basename(expanded).toLowerCase() !== 'rundll32.exe') {
+                  const genericBuf = await getGenericExeIconPng();
+                  const curBuf = icon.toPNG();
+                  if (genericBuf && curBuf.equals(genericBuf)) {
+                    fallbackDataUrl = `data:image/png;base64,${curBuf.toString('base64')}`;
+                  } else {
+                    return `data:image/png;base64,${curBuf.toString('base64')}`;
+                  }
+                } else {
+                  return icon.toDataURL();
+                }
+              }
             } catch {}
           }
-          return null;
+          if (isWinPeBinary) {
+            const nativeUrl = await extractWinNativeIconDataUrl(expanded, iconIndex || 0);
+            if (nativeUrl) return nativeUrl;
+          }
+          return fallbackDataUrl;
         };
 
         // 1. Windows .lnk shortcut -> prefer explicit .ico/.png, then real target .exe (skip Windows\Installer stub icons first!)
@@ -1680,16 +2009,17 @@ function registerIpc() {
           try {
             const linkInfo = shell.readShortcutLink(fullPath);
             const iconExt = linkInfo?.icon ? path.extname(linkInfo.icon).toLowerCase() : '';
+            const iconIdx = Number(linkInfo?.iconIndex) || 0;
             if (linkInfo?.icon && ['.ico', '.png', '.bmp'].includes(iconExt)) {
-              const u = await tryLoadIconPath(linkInfo.icon);
+              const u = await tryLoadIconPath(linkInfo.icon, iconIdx);
               if (u) { setThumbCached(cacheKey, u); return u; }
             }
             if (linkInfo?.target) {
-              const u = await tryLoadIconPath(linkInfo.target);
+              const u = await tryLoadIconPath(linkInfo.target, 0);
               if (u) { setThumbCached(cacheKey, u); return u; }
             }
             if (linkInfo?.icon) {
-              const u = await tryLoadIconPath(linkInfo.icon);
+              const u = await tryLoadIconPath(linkInfo.icon, iconIdx);
               if (u) { setThumbCached(cacheKey, u); return u; }
             }
           } catch {}
@@ -1903,8 +2233,8 @@ function deliverReminderToWindow(item) {
   const payload = {
     ...item,
     remainingCount: reminderQueue.length,
-    labels: getReminderLabels(),
-    playSound: true,
+    labels: item.labels ? { ...getReminderLabels(), ...item.labels } : getReminderLabels(),
+    playSound: item.playSound !== false,
   };
 
   if (!reminderWin || reminderWin.isDestroyed()) {
@@ -1954,8 +2284,8 @@ function deliverReminderToWindow(item) {
       reminderWin.webContents.send('reminder:data', {
         ...currentReminder,
         remainingCount: reminderQueue.length,
-        labels: getReminderLabels(),
-        playSound: true,
+        labels: currentReminder.labels ? { ...getReminderLabels(), ...currentReminder.labels } : getReminderLabels(),
+        playSound: currentReminder.playSound !== false,
       });
       reminderWin.showInactive();
     });
@@ -2002,8 +2332,8 @@ function enqueueReminder(item, opts = {}) {
   }
 
   if (currentReminder && reminderWin && !reminderWin.isDestroyed() && reminderWin.isVisible()) {
-    // Replace if test button clicked repeatedly
-    if (item.isTest && currentReminder.isTest) {
+    // Replace if test button clicked repeatedly or updated public-desktop cleanup batch
+    if ((item.isTest && currentReminder.isTest) || (item.kind === 'public-desktop' && currentReminder.kind === 'public-desktop')) {
       deliverReminderToWindow(item);
       return;
     }

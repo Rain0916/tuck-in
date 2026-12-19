@@ -56,17 +56,21 @@ public static class TuckInScreenGuard {
   public static string Query(uint selfPid) {
     int quns = 5;
     try { SHQueryUserNotificationState(out quns); } catch {}
-    bool fullscreen = (quns == 2 || quns == 3 || quns == 4);
+    // Only trust D3D exclusive fullscreen (3) and presentation mode (4) from QUNS.
+    // QUNS_BUSY (2) fires falsely for screen-recorder selection borders / transparent HUD overlays!
+    bool fullscreen = (quns == 3 || quns == 4);
 
     IntPtr fg = GetForegroundWindow();
     uint fgPid = 0;
     if (fg != IntPtr.Zero) GetWindowThreadProcessId(fg, out fgPid);
     string fgCls = GetCls(fg);
 
+    int fgExStyle = (fg != IntPtr.Zero) ? GetWindowLong(fg, -20) : 0; // GWL_EXSTYLE
+    bool fgIsOverlay = (fgExStyle & (0x00000020 | 0x00000080 | 0x08000000)) != 0; // WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     bool fgIsDesktop = (fg == IntPtr.Zero) || IsDesktopOrShellClass(fgCls);
 
     bool maximized = false;
-    if (fg != IntPtr.Zero && !fgIsDesktop && fgPid != selfPid) {
+    if (fg != IntPtr.Zero && !fgIsDesktop && !fgIsOverlay && fgPid != selfPid) {
       if (IsZoomed(fg)) maximized = true;
       RECT wr;
       if (GetWindowRect(fg, out wr)) {
@@ -102,7 +106,7 @@ public static class TuckInScreenGuard {
             if (IsDesktopOrShellClass(c)) return true;
           }
           int exStyle = GetWindowLong(h, -20); // GWL_EXSTYLE
-          if ((exStyle & 0x00000080) != 0) return true; // WS_EX_TOOLWINDOW
+          if ((exStyle & (0x00000020 | 0x00000080 | 0x08000000)) != 0) return true; // WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
           int cloaked = 0;
           try { DwmGetWindowAttribute(h, 14, out cloaked, 4); } catch {}
           if (cloaked != 0) return true;

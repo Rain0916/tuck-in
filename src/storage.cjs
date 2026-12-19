@@ -1464,8 +1464,62 @@ class DeskTagStorage {
     }
     const tagId = matchedSuffixTag || this.resolveAutoTagForFile(fullPath, isDir, 'tag_red');
     const tag = this.data.tags.find(t => t.id === tagId);
-    const res = this.ingestExternalFiles([fullPath], tagId, 'move');
+    const res = this.ingestExternalFiles([fullPath], tagId, 'move', { replaceExistingShortcut: true });
     return { ...res, tagId, tagName: tag?.name || '未归类', fileName: path.basename(fullPath) };
+  }
+
+  autoIngestPublicDesktopPath(fullPath, opts = {}) {
+    const pubDir = this.getPublicDesktopDir();
+    if (!pubDir || !fullPath || !fs.existsSync(fullPath)) return { ok: false, skipped: true };
+    if (!isSubPath(pubDir, fullPath)) return { ok: false, skipped: true };
+    if (this.shouldSkipAutoDesktopFile(fullPath)) return { ok: false, skipped: true };
+
+    let isDir = false;
+    try { isDir = fs.statSync(fullPath).isDirectory(); } catch { return { ok: false, skipped: true }; }
+    const matchedSuffixTag = isDir ? null : this.findMatchedSuffixTag(fullPath);
+    if (opts.requireMatchedSuffix && !matchedSuffixTag) {
+      return { ok: false, skipped: true };
+    }
+    const tagId = matchedSuffixTag || this.resolveAutoTagForFile(fullPath, isDir, 'tag_indigo');
+    const tag = this.data.tags.find(t => t.id === tagId);
+
+    // Deduplicate: if this Public Desktop item was already copied into the vault and still exists, don't copy again!
+    const vault = this._getVault();
+    const root = this.data.settings.storageDir;
+    for (const [relKey, meta] of Object.entries(vault.files || {})) {
+      if (meta && meta.originPath && isSamePath(meta.originPath, fullPath)) {
+        const existingFull = path.join(root, ...relKey.split('/'));
+        if (fs.existsSync(existingFull)) {
+          return {
+            ok: true,
+            alreadyCopied: true,
+            fullPath,
+            tagId: meta.tagId || tagId,
+            tagName: (this.data.tags.find(t => t.id === (meta.tagId || tagId))?.name) || tag?.name || '应用',
+            fileName: path.basename(fullPath),
+          };
+        }
+      }
+    }
+
+    // Safely copy into vault first (Public Desktop removal requires explicit UAC elevation)
+    const copyRes = this.ingestExternalFiles([fullPath], tagId, 'copy', { replaceExistingShortcut: true });
+    if (copyRes?.added?.length) {
+      const addedRel = copyRes.added[0].relPath;
+      if (addedRel && vault.files[addedRel]) {
+        vault.files[addedRel].originPath = fullPath;
+        this.save();
+      }
+      return {
+        ok: true,
+        copied: true,
+        fullPath,
+        tagId,
+        tagName: tag?.name || '应用',
+        fileName: path.basename(fullPath),
+      };
+    }
+    return { ok: false, errors: copyRes?.errors || [] };
   }
 
   renameTag(tagId, nextName) {
@@ -1829,12 +1883,13 @@ class DeskTagStorage {
     return { ok: movedRelPaths.length > 0, movedCount: movedRelPaths.length, relPaths: movedRelPaths, errors };
   }
 
-  ingestExternalFiles(filePaths, tagId = null, modeOverride = null) {
+  ingestExternalFiles(filePaths, tagId = null, modeOverride = null, opts = {}) {
     const root = this.data.settings.storageDir;
     this.ensureStorageDir();
     const vault = this._getVault();
     const action = modeOverride || this.data.settings.dropAction || 'move';
     const destDir = this._targetDirForTag(tagId);
+    const replaceExistingShortcut = !!opts.replaceExistingShortcut;
 
     const added = [];
     const errors = [];
@@ -1863,20 +1918,54 @@ class DeskTagStorage {
 
       try {
         const baseName = path.basename(src);
-        const destPath = getUniquePath(destDir, baseName);
+        const ext = path.extname(baseName).toLowerCase();
+        const exactDest = path.join(destDir, baseName);
+        let replacedExisting = false;
+        let destPath = null;
+
+        // Deduplicate app shortcuts (.lnk / .url): when an app auto-updates and re-creates its
+        // desktop shortcut with the same name, replace the existing vault shortcut in place
+        // instead of creating "App (1).lnk", "App (2).lnk" duplicates!
+        if (
+          replaceExistingShortcut &&
+          SHORTCUT_EXTS.has(ext) &&
+          fs.existsSync(exactDest)
+        ) {
+          try {
+            if (!fs.statSync(exactDest).isDirectory()) {
+              destPath = exactDest;
+              replacedExisting = true;
+            }
+          } catch {}
+        }
+
+        if (!destPath) {
+          destPath = getUniquePath(destDir, baseName);
+        }
+
         if (action === 'copy') {
           safeCopySync(src, destPath);
+        } else if (replacedExisting) {
+          try {
+            fs.renameSync(src, destPath);
+          } catch {
+            fs.unlinkSync(destPath);
+            safeMoveSync(src, destPath);
+          }
         } else {
           safeMoveSync(src, destPath);
         }
+
         const relKey = this._relKey(destPath);
+        const prevMeta = replacedExisting ? (vault.files[relKey] || {}) : {};
         vault.files[relKey] = {
-          tagId: tagId || null,
-          addedAt: Date.now(),
-          originPath: action === 'move' ? src : null,
+          ...prevMeta,
+          tagId: tagId || prevMeta.tagId || null,
+          addedAt: prevMeta.addedAt || Date.now(),
+          originPath: action === 'move' ? src : (prevMeta.originPath || null),
         };
-        if (!tagId) delete vault.files[relKey].tagId;
-        added.push({ relPath: relKey, fullPath: destPath, action });
+        if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
+        added.push({ relPath: relKey, fullPath: destPath, action, replacedExisting });
       } catch (err) {
         errors.push({ path: src, error: err?.message || String(err) });
       }
@@ -2039,7 +2128,7 @@ class DeskTagStorage {
       }
 
       const isFromPublic = !!(publicDesktop && isSubPath(publicDesktop, fullPath));
-      const res = this.ingestExternalFiles([fullPath], chosenTag, 'move');
+      const res = this.ingestExternalFiles([fullPath], chosenTag, 'move', { replaceExistingShortcut: true });
       if (res.added?.length) {
         movedCount += res.added.length;
         continue;
@@ -2048,7 +2137,7 @@ class DeskTagStorage {
       // If Public Desktop denied direct delete (needs Windows UAC elevation):
       // copy safely into storageDir first, verify, and queue original path for one-shot UAC removal!
       if (isFromPublic && res.errors?.length) {
-        const copyRes = this.ingestExternalFiles([fullPath], chosenTag, 'copy');
+        const copyRes = this.ingestExternalFiles([fullPath], chosenTag, 'copy', { replaceExistingShortcut: true });
         if (copyRes.added?.length) {
           const addedRel = copyRes.added[0].relPath;
           if (addedRel && vault.files[addedRel]) {

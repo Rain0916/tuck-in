@@ -275,6 +275,7 @@
         btnDone.textContent = labels.done || '✓ 已完成';
         btnSnooze.textContent = labels.snooze || '推迟 10 分钟';
         btnOpenCal.textContent = labels.openCal || '查看日历';
+        btnOpenCal.style.display = data.kind === 'public-desktop' ? 'none' : '';
         if (data.remainingCount > 0) {
           queueEl.textContent = (labels.more || '+{n}').replace('{n}', String(data.remainingCount));
           queueEl.classList.add('show');
@@ -290,6 +291,10 @@
 
       btnDone.addEventListener('click', () => {
         if (!currentData) return window.reminderApi.dismiss();
+        if (currentData.kind === 'public-desktop') {
+          window.reminderApi.cleanPublicDesktop({ paths: currentData.paths || [] });
+          return;
+        }
         window.reminderApi.done({
           dateStr: currentData.dateStr,
           todoId: currentData.id,
@@ -299,6 +304,10 @@
 
       btnSnooze.addEventListener('click', () => {
         if (!currentData) return window.reminderApi.dismiss();
+        if (currentData.kind === 'public-desktop') {
+          window.reminderApi.dismissPublicDesktop({ paths: currentData.paths || [] });
+          return;
+        }
         window.reminderApi.snooze({
           dateStr: currentData.dateStr,
           todoId: currentData.id,
@@ -314,6 +323,10 @@
       });
 
       btnDismiss.addEventListener('click', () => {
+        if (currentData && currentData.kind === 'public-desktop') {
+          window.reminderApi.dismissPublicDesktop({ paths: currentData.paths || [] });
+          return;
+        }
         window.reminderApi.dismiss();
       });
 

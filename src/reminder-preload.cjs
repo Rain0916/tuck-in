@@ -10,5 +10,7 @@ contextBridge.exposeInMainWorld('reminderApi', {
   done: payload => ipcRenderer.send('reminder:done', payload),
   snooze: payload => ipcRenderer.send('reminder:snooze', payload),
   openCalendar: payload => ipcRenderer.send('reminder:open-calendar', payload),
+  cleanPublicDesktop: payload => ipcRenderer.send('reminder:clean-public', payload),
+  dismissPublicDesktop: payload => ipcRenderer.send('reminder:dismiss-public', payload),
   dismiss: () => ipcRenderer.send('reminder:dismiss'),
 });
