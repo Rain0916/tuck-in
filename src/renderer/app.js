@@ -296,13 +296,49 @@
     return list;
   }
 
+  function resolveSafeDropEffect(dt, preferred = 'move') {
+    const allowed = String(dt?.effectAllowed || 'all').toLowerCase();
+    if (allowed === 'all' || allowed === 'uninitialized') return preferred;
+    if (preferred === 'move' && allowed.includes('move')) return 'move';
+    if (preferred === 'copy' && allowed.includes('copy')) return 'copy';
+    if (allowed.includes('copy')) return 'copy';
+    if (allowed.includes('move')) return 'move';
+    if (allowed.includes('link')) return 'link';
+    return 'copy';
+  }
+
+  function isCopyOnlyDragSource(dt) {
+    const allowed = String(dt?.effectAllowed || '').toLowerCase();
+    return Boolean(allowed && allowed !== 'all' && allowed !== 'uninitialized' && !allowed.includes('move'));
+  }
+
   function extractDroppedFilePaths(dataTransfer) {
     if (!dataTransfer) return [];
     const files = Array.from(dataTransfer.files || []);
     const paths = [];
+    const seen = new Set();
     for (const f of files) {
       const p = api.getPathForFile(f);
-      if (p) paths.push(p);
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        paths.push(p);
+      }
+    }
+    if (!paths.length && typeof dataTransfer.getData === 'function') {
+      try {
+        const uriList = dataTransfer.getData('text/uri-list') || '';
+        for (const rawLine of uriList.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#') || !/^file:\/\//i.test(line)) continue;
+          let decoded = decodeURIComponent(line.replace(/^file:\/\//i, ''));
+          if (/^\/[a-zA-Z]:\//.test(decoded)) decoded = decoded.slice(1);
+          decoded = decoded.replace(/\//g, '\\');
+          if (decoded && !seen.has(decoded)) {
+            seen.add(decoded);
+            paths.push(decoded);
+          }
+        }
+      } catch {}
     }
     return paths;
   }
@@ -1076,6 +1112,9 @@
         row.addEventListener('dragover', ev => {
           if (state.dragTagId) return;
           ev.preventDefault();
+          const isInternalDrag = !!(state.dragCardRelPath || state.dragCardRelPaths.length);
+          const preferred = isInternalDrag ? 'move' : (state.settings?.dropAction === 'copy' ? 'copy' : 'move');
+          ev.dataTransfer.dropEffect = resolveSafeDropEffect(ev.dataTransfer, preferred);
           row.classList.add('drop-target');
         });
         row.addEventListener('dragleave', () => row.classList.remove('drop-target'));
@@ -1084,15 +1123,17 @@
           if (state.dragTagId) return;
           ev.preventDefault();
           ev.stopPropagation();
-          const paths = state.dragCardFullPaths.length
+          const isInternal = state.dragCardFullPaths.length > 0;
+          const paths = isInternal
             ? state.dragCardFullPaths.slice()
             : extractDroppedFilePaths(ev.dataTransfer);
+          const forcedMode = !isInternal && isCopyOnlyDragSource(ev.dataTransfer) ? 'copy' : undefined;
           state.dragCardRelPath = null;
           state.dragCardRelPaths = [];
           state.dragCardFullPaths = [];
           state.dragCardFromLinkId = null;
           if (!paths.length) return;
-          const res = await api.ingestIntoLinkedFolder(lf.id, '', paths);
+          const res = await api.ingestIntoLinkedFolder(lf.id, '', paths, forcedMode);
           if (res?.ok) {
             state.linkedFolders = res.linkedFolders || state.linkedFolders;
             state.linkedFilesCache.set(lf.id, { subRel: '', currentDir: res.currentDir, files: res.files || [] });
@@ -1226,7 +1267,8 @@
       }
       ev.preventDefault();
       const isInternalDrag = !!(state.dragCardRelPath || state.dragCardRelPaths.length);
-      ev.dataTransfer.dropEffect = isInternalDrag ? 'move' : (state.settings?.dropAction === 'copy' ? 'copy' : 'move');
+      const preferred = isInternalDrag ? 'move' : (state.settings?.dropAction === 'copy' ? 'copy' : 'move');
+      ev.dataTransfer.dropEffect = resolveSafeDropEffect(ev.dataTransfer, preferred);
       row.classList.add('drop-target');
     });
     row.addEventListener('dragleave', () => {
@@ -1307,10 +1349,11 @@
         return;
       }
 
-      // Case B: External OS files dragged from Desktop / Explorer / Finder
+      // Case B: External OS files dragged from Desktop / Explorer / Finder / Chat apps
       const paths = extractDroppedFilePaths(ev.dataTransfer);
       if (paths.length) {
-        const res = await api.ingestFiles(paths, targetTagId);
+        const forcedMode = isCopyOnlyDragSource(ev.dataTransfer) ? 'copy' : undefined;
+        const res = await api.ingestFiles(paths, targetTagId, forcedMode);
         if (res?.ok) {
           state.files = res.files;
           state.tags = res.tags;
@@ -2229,7 +2272,8 @@
     winEl.ondragover = ev => {
       if (state.dragCardRelPath) return;
       ev.preventDefault();
-      ev.dataTransfer.dropEffect = state.settings?.dropAction === 'copy' ? 'copy' : 'move';
+      const preferred = state.settings?.dropAction === 'copy' ? 'copy' : 'move';
+      ev.dataTransfer.dropEffect = resolveSafeDropEffect(ev.dataTransfer, preferred);
       winEl.classList.add('drop-active');
     };
     winEl.ondragleave = ev => {
@@ -2242,9 +2286,10 @@
       ev.stopPropagation();
       const paths = extractDroppedFilePaths(ev.dataTransfer);
       if (!paths.length) return;
+      const forcedMode = isCopyOnlyDragSource(ev.dataTransfer) ? 'copy' : undefined;
       if (isLinked && linkId) {
         const curSub = state.linkedSubRelById[linkId] || '';
-        const res = await api.ingestIntoLinkedFolder(linkId, curSub, paths);
+        const res = await api.ingestIntoLinkedFolder(linkId, curSub, paths, forcedMode);
         if (res?.ok) {
           state.linkedFolders = res.linkedFolders || state.linkedFolders;
           state.linkedFilesCache.set(linkId, { subRel: curSub, currentDir: res.currentDir, files: res.files || [] });
@@ -2254,7 +2299,7 @@
         }
         return;
       }
-      const res = await api.ingestFiles(paths, dropTagId);
+      const res = await api.ingestFiles(paths, dropTagId, forcedMode);
       if (res?.ok) {
         state.files = res.files;
         state.tags = res.tags;
@@ -4673,14 +4718,17 @@
   edgeDrawer.addEventListener('dragover', ev => {
     if (state.dragCardRelPath || state.dragCardRelPaths.length) return;
     ev.preventDefault();
+    const preferred = state.settings?.dropAction === 'copy' ? 'copy' : 'move';
+    ev.dataTransfer.dropEffect = resolveSafeDropEffect(ev.dataTransfer, preferred);
   });
   edgeDrawer.addEventListener('drop', async ev => {
     if (state.dragCardRelPath || state.dragCardRelPaths.length || ev.defaultPrevented) return;
     ev.preventDefault();
     const paths = extractDroppedFilePaths(ev.dataTransfer);
     if (!paths.length) return;
+    const forcedMode = isCopyOnlyDragSource(ev.dataTransfer) ? 'copy' : undefined;
     const activeTag = state.activeTagId && !state.activeTagId.startsWith('__') ? state.activeTagId : null;
-    const res = await api.ingestFiles(paths, activeTag);
+    const res = await api.ingestFiles(paths, activeTag, forcedMode);
     if (res?.ok) {
       state.files = res.files;
       state.tags = res.tags;
