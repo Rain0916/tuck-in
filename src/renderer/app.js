@@ -477,7 +477,19 @@
     return pdfJsPromise;
   }
 
-  async function renderPdfFirstPageThumb(mediaUrl) {
+  function drawCheckerboard(ctx, w, h, cell = 12) {
+    ctx.fillStyle = '#e5e7eb';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#d4d8e0';
+    for (let y = 0; y < h; y += cell) {
+      const rowOdd = Math.floor(y / cell) % 2;
+      for (let x = rowOdd ? cell : 0; x < w; x += cell * 2) {
+        ctx.fillRect(x, y, cell, cell);
+      }
+    }
+  }
+
+  async function renderPdfFirstPageThumb(mediaUrl, isAi = false) {
     try {
       const pdfjs = await loadPdfJs();
       const resp = await fetch(mediaUrl);
@@ -499,10 +511,14 @@
         canvas.width = Math.max(1, Math.round(vp.width));
         canvas.height = Math.max(1, Math.round(vp.height));
         const ctx = canvas.getContext('2d', { alpha: false });
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport: vp }).promise;
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        if (isAi) {
+          drawCheckerboard(ctx, canvas.width, canvas.height, 10);
+        } else {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        await page.render({ canvasContext: ctx, viewport: vp, background: isAi ? 'rgba(0,0,0,0)' : '#ffffff' }).promise;
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
         page.cleanup();
         return dataUrl;
       } finally {
@@ -631,9 +647,13 @@
               return;
             }
 
-            // PDF real page-1 cover via bundled Mozilla PDF.js (works even without OS PDF handler!)
-            if (!file.isDirectory && String(file.ext || '').toUpperCase() === 'PDF') {
-              const pdfThumb = await renderPdfFirstPageThumb(api.getMediaUrl(file.relPath, file.mtimeMs, file.linkId));
+            // PDF & Illustrator (.ai PDF-compatible) real page-1 cover via bundled Mozilla PDF.js!
+            const extUp = String(file.ext || '').toUpperCase();
+            if (!file.isDirectory && (extUp === 'PDF' || extUp === 'AI')) {
+              const pdfThumb = await renderPdfFirstPageThumb(
+                api.getMediaUrl(file.relPath, file.mtimeMs, file.linkId),
+                extUp === 'AI'
+              );
               if (pdfThumb) {
                 thumbDataCache.set(key, pdfThumb);
                 if (imgEl && imgEl.isConnected) {
@@ -4320,13 +4340,57 @@
       return;
     }
 
+    if (ql?.kind === 'psd-image' && ql.dataUrl) {
+      let psdZoom = 1;
+      const metaBits = [
+        ql.ext || 'PSD',
+        (ql.width && ql.height) ? `${ql.width} × ${ql.height}` : '',
+        ql.colorModeLabel || '',
+        ql.depth ? `${ql.depth}-bit` : '',
+      ].filter(Boolean).join(' · ');
+      stage.innerHTML = `
+        <div class="ql-pdf-wrap">
+          <div class="ql-subbar">
+            <span>${escapeHtml(metaBits)}</span>
+            <div class="ql-subbar-group">
+              <button type="button" id="qlPsdZoomOut" class="ql-sheet-tab">－</button>
+              <span id="qlPsdZoomLbl" style="min-width:44px;text-align:center;font-variant-numeric:tabular-nums;">100%</span>
+              <button type="button" id="qlPsdZoomIn" class="ql-sheet-tab">＋</button>
+            </div>
+          </div>
+          <div class="ql-psd-stage">
+            <img id="qlPsdImg" class="ql-psd-img" src="${escapeHtml(ql.dataUrl)}" alt="${escapeHtml(file.name)}" />
+          </div>
+        </div>
+      `;
+      const imgEl = stage.querySelector('#qlPsdImg');
+      const zoomLbl = stage.querySelector('#qlPsdZoomLbl');
+      const applyPsdZoom = () => {
+        if (zoomLbl) zoomLbl.textContent = `${Math.round(psdZoom * 100)}%`;
+        if (imgEl) {
+          imgEl.style.transform = psdZoom === 1 ? '' : `scale(${psdZoom})`;
+          imgEl.style.transformOrigin = 'center center';
+        }
+      };
+      stage.querySelector('#qlPsdZoomOut')?.addEventListener('click', () => {
+        psdZoom = Math.max(0.25, +(psdZoom - 0.25).toFixed(2));
+        applyPsdZoom();
+      });
+      stage.querySelector('#qlPsdZoomIn')?.addEventListener('click', () => {
+        psdZoom = Math.min(4, +(psdZoom + 0.25).toFixed(2));
+        applyPsdZoom();
+      });
+      return;
+    }
+
     if (ql?.kind === 'pdf') {
+      const isAiDoc = !!ql.isAi;
       let pdfScale = 1.15;
       let activePdfDoc = null;
       stage.innerHTML = `
         <div class="ql-pdf-wrap">
           <div class="ql-subbar">
-            <span id="qlPdfInfo">正在渲染 PDF 页面...</span>
+            <span id="qlPdfInfo">${isAiDoc ? '正在渲染 AI 矢量画板...' : '正在渲染 PDF 页面...'}</span>
             <div class="ql-subbar-group">
               <button type="button" id="qlPdfZoomOut" class="ql-sheet-tab">－</button>
               <span id="qlPdfZoomLbl" style="min-width:44px;text-align:center;font-variant-numeric:tabular-nums;">100%</span>
@@ -4347,7 +4411,8 @@
         const total = activePdfDoc.numPages;
         const maxRender = Math.min(total, 40);
         if (zoomLbl) zoomLbl.textContent = `${Math.round((pdfScale / 1.15) * 100)}%`;
-        if (infoEl) infoEl.textContent = total > maxRender ? `共 ${total} 页（已渲染前 ${maxRender} 页）` : `共 ${total} 页`;
+        const unit = isAiDoc ? '个画板' : '页';
+        if (infoEl) infoEl.textContent = total > maxRender ? `共 ${total} ${unit}（已渲染前 ${maxRender} ${unit}）` : `共 ${total} ${unit}`;
         pagesEl.innerHTML = '';
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const availW = Math.max(360, (pagesEl.clientWidth || 760) - 48);
@@ -4371,8 +4436,12 @@
           canvas.style.width = `${cssW}px`;
           canvas.style.height = `${cssH}px`;
           const ctx = canvas.getContext('2d', { alpha: false });
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          if (isAiDoc) {
+            drawCheckerboard(ctx, canvas.width, canvas.height, Math.round(14 * dpr));
+          } else {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
           box.appendChild(canvas);
           pagesEl.appendChild(box);
 
@@ -4381,7 +4450,7 @@
           numEl.textContent = `${p} / ${total}`;
           pagesEl.appendChild(numEl);
 
-          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          await page.render({ canvasContext: ctx, viewport: vp, background: isAiDoc ? 'rgba(0,0,0,0)' : '#ffffff' }).promise;
           page.cleanup();
         }
       };

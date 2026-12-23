@@ -12,7 +12,7 @@ const AUDIO_EXTS = new Set(['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.w
 const DOC_EXTS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md', '.rtf', '.csv', '.pages', '.numbers', '.key', '.epub']);
 const ARCHIVE_EXTS = new Set(['.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.dmg', '.iso']);
 const CODE_EXTS = new Set(['.js', '.ts', '.cjs', '.mjs', '.json', '.html', '.css', '.py', '.jsx', '.tsx', '.vue', '.go', '.rs', '.java', '.c', '.cpp', '.h', '.sh', '.bat', '.ps1', '.yml', '.yaml', '.xml', '.sql']);
-const DESIGN_EXTS = new Set(['.psd', '.ai', '.aep', '.prproj', '.fig', '.sketch', '.xd', '.blend', '.c4d', '.glb', '.gltf', '.obj', '.fbx']);
+const DESIGN_EXTS = new Set(['.psd', '.psb', '.ai', '.aep', '.prproj', '.fig', '.sketch', '.xd', '.blend', '.c4d', '.glb', '.gltf', '.obj', '.fbx']);
 
 const SHORTCUT_EXTS = new Set(['.lnk', '.url', '.webloc', '.desktop', '.appref-ms']);
 const APP_EXTS = new Set(['.lnk', '.url', '.webloc', '.desktop', '.appref-ms', '.exe', '.app']);

@@ -21,7 +21,7 @@ const {
 } = require('electron');
 const { Readable } = require('node:stream');
 const { DeskTagStorage, SYSTEM_DESKTOP_ICONS } = require('./storage.cjs');
-const { getMimeType, getCardPreviewInfo, getQuickLookData } = require('./preview.cjs');
+const { getMimeType, getCardPreviewInfo, getQuickLookData, extractPsdPreview } = require('./preview.cjs');
 const { ScreenGuard } = require('./screen-guard.cjs');
 const { GlobalSearchEngine } = require('./global-search.cjs');
 const { resolveLanguage, translate } = require('./i18n.js');
@@ -139,7 +139,7 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-const APP_ID = 'com.laishu.tuckin';
+const APP_ID = app.isPackaged ? 'com.laishu.tuckin' : 'com.laishu.tuckin.dev';
 const PKG_VERSION = (() => {
   try { return String(require('../package.json').version || '1.0.0'); }
   catch { return '1.0.0'; }
@@ -2042,6 +2042,15 @@ foreach ($it in $items) {
         if (directUrl) {
           setThumbCached(cacheKey, directUrl);
           return directUrl;
+        }
+      }
+
+      // Adobe Photoshop (.psd / .psb): instant embedded 8BIM JPEG thumbnail or composite preview
+      if (ext === '.psd' || ext === '.psb') {
+        const psd = extractPsdPreview(fullPath, false);
+        if (psd && psd.dataUrl) {
+          setThumbCached(cacheKey, psd.dataUrl);
+          return psd.dataUrl;
         }
       }
 

@@ -55,6 +55,7 @@ const MIME_MAP = {
   '.ico': 'image/x-icon',
   '.avif': 'image/avif',
   '.pdf': 'application/pdf',
+  '.ai': 'application/pdf',
 };
 
 function getMimeType(filePath) {
@@ -734,6 +735,337 @@ function readFolderPreview(dirPath, maxItems = 20) {
   }
 }
 
+function isPdfCompatibleFile(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(1024);
+      const n = fs.readSync(fd, buf, 0, 1024, 0);
+      return buf.subarray(0, n).includes('%PDF-');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+const PSD_COLOR_MODES = {
+  0: 'Bitmap',
+  1: '灰度',
+  2: '索引色',
+  3: 'RGB',
+  4: 'CMYK',
+  7: '多通道',
+  8: '双色调',
+  9: 'Lab',
+};
+
+function decodePackBitsRow(src, srcOff, srcLen, dst, expectedBytes) {
+  let s = srcOff;
+  const sEnd = srcOff + srcLen;
+  let d = 0;
+  while (s < sEnd && d < expectedBytes) {
+    const h = src.readInt8(s++);
+    if (h >= 0) {
+      const count = Math.min(h + 1, sEnd - s, expectedBytes - d);
+      src.copy(dst, d, s, s + count);
+      s += count;
+      d += count;
+    } else if (h !== -128) {
+      const count = Math.min(1 - h, expectedBytes - d);
+      if (s < sEnd) {
+        const v = src[s++];
+        dst.fill(v, d, d + count);
+        d += count;
+      }
+    }
+  }
+}
+
+function extractPsdPreview(filePath, highRes = false) {
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size < 34) return null;
+
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const readRange = (offset, len) => {
+        if (offset < 0 || len <= 0 || offset + len > st.size) return null;
+        const b = Buffer.allocUnsafe(len);
+        const got = fs.readSync(fd, b, 0, len, offset);
+        return got === len ? b : b.subarray(0, got);
+      };
+
+      const hdr = readRange(0, 26);
+      if (!hdr || hdr.toString('ascii', 0, 4) !== '8BPS') return null;
+      const version = hdr.readUInt16BE(4); // 1 = PSD, 2 = PSB
+      if (version !== 1 && version !== 2) return null;
+      const channels = hdr.readUInt16BE(12);
+      const height = hdr.readUInt32BE(14);
+      const width = hdr.readUInt32BE(18);
+      const depth = hdr.readUInt16BE(22);
+      const colorMode = hdr.readUInt16BE(24);
+      if (!width || !height || width > 65536 || height > 65536) return null;
+
+      const colorModeLabel = PSD_COLOR_MODES[colorMode] || `Mode ${colorMode}`;
+      let pos = 26;
+
+      // Section 2: Color Mode Data
+      const cmLenBuf = readRange(pos, 4);
+      if (!cmLenBuf) return null;
+      const cmLen = cmLenBuf.readUInt32BE(0);
+      pos += 4;
+      let palette = null;
+      if (colorMode === 2 && cmLen === 768) {
+        palette = readRange(pos, 768);
+      }
+      pos += cmLen;
+
+      // Section 3: Image Resources (scan for 8BIM Resource ID 1036 / 1033 embedded JPEG thumbnail!)
+      const resLenBuf = readRange(pos, 4);
+      if (!resLenBuf) return null;
+      const resLen = resLenBuf.readUInt32BE(0);
+      pos += 4;
+      const resEnd = pos + resLen;
+      let embeddedThumbDataUrl = null;
+
+      if (resLen > 0 && resLen <= 32 * 1024 * 1024 && resEnd <= st.size) {
+        const resBuf = readRange(pos, resLen);
+        if (resBuf) {
+          let r = 0;
+          while (r + 12 <= resBuf.length) {
+            const sig = resBuf.toString('ascii', r, r + 4);
+            if (sig !== '8BIM' && sig !== 'MeSa' && sig !== 'AgHg' && sig !== 'PHUT' && sig !== 'DCSR') break;
+            const resId = resBuf.readUInt16BE(r + 4);
+            r += 6;
+            const nameLen = resBuf[r];
+            r += 1 + nameLen + ((1 + nameLen) % 2);
+            if (r + 4 > resBuf.length) break;
+            const dataSize = resBuf.readUInt32BE(r);
+            r += 4;
+            if (r + dataSize > resBuf.length) break;
+            if ((resId === 1036 || resId === 1033) && dataSize > 32) {
+              const format = resBuf.readUInt32BE(r); // 1 = kJpegRGB
+              if (format === 1) {
+                const jpg = resBuf.subarray(r + 28, r + dataSize);
+                if (jpg.length > 32 && jpg[0] === 0xff && jpg[1] === 0xd8) {
+                  embeddedThumbDataUrl = `data:image/jpeg;base64,${jpg.toString('base64')}`;
+                  if (!highRes) break;
+                }
+              }
+            }
+            r += dataSize + (dataSize % 2);
+          }
+        }
+      }
+      pos = resEnd;
+
+      // Fast path for card thumbnail when embedded 8BIM 1036 JPEG exists (<2ms!)
+      if (!highRes && embeddedThumbDataUrl) {
+        return {
+          dataUrl: embeddedThumbDataUrl,
+          width,
+          height,
+          depth,
+          colorModeLabel,
+          source: 'embedded-thumb',
+        };
+      }
+
+      // Section 4: Layer & Mask Information (skip cleanly to Section 5 Merged Composite Image Data)
+      let layerLen = 0;
+      if (version === 1) {
+        const lBuf = readRange(pos, 4);
+        if (!lBuf) return embeddedThumbDataUrl ? { dataUrl: embeddedThumbDataUrl, width, height, depth, colorModeLabel } : null;
+        layerLen = lBuf.readUInt32BE(0);
+        pos += 4 + layerLen;
+      } else {
+        const lBuf = readRange(pos, 8);
+        if (!lBuf) return embeddedThumbDataUrl ? { dataUrl: embeddedThumbDataUrl, width, height, depth, colorModeLabel } : null;
+        layerLen = Number(lBuf.readBigUInt64BE(0));
+        pos += 8 + layerLen;
+      }
+
+      // Section 5: Composite Image Data (supports 8-bit & 16-bit, Raw & PackBits RLE, RGB/RGBA/CMYK/Gray/Indexed)
+      const imgDataBytes = st.size - pos;
+      const maxReadableSection5 = 180 * 1024 * 1024;
+      if (
+        nativeImage &&
+        (depth === 8 || depth === 16) &&
+        (colorMode === 1 || colorMode === 2 || colorMode === 3 || colorMode === 4) &&
+        imgDataBytes > 4 &&
+        imgDataBytes <= maxReadableSection5
+      ) {
+        const compBuf = readRange(pos, 2);
+        const compression = compBuf ? compBuf.readUInt16BE(0) : -1;
+        if (compression === 0 || compression === 1) {
+          const maxDim = highRes ? 1440 : 420;
+          const scale = Math.min(1, maxDim / Math.max(width, height));
+          const outW = Math.max(1, Math.round(width * scale));
+          const outH = Math.max(1, Math.round(height * scale));
+          const bytesPerSample = depth === 16 ? 2 : 1;
+          const rowBytes = width * bytesPerSample;
+
+          const needCh = colorMode === 4
+            ? Math.min(channels, 5)
+            : (colorMode === 3 ? Math.min(channels, 4) : (colorMode === 1 ? Math.min(channels, 2) : 1));
+
+          // Precompute sampled Y rows & X columns for O(outW * outH) fast decoding
+          const sampleY = new Int32Array(outH);
+          for (let y = 0; y < outH; y++) sampleY[y] = Math.min(height - 1, Math.floor((y * height) / outH));
+          const sampleX = new Int32Array(outW);
+          for (let x = 0; x < outW; x++) sampleX[x] = Math.min(width - 1, Math.floor((x * width) / outW)) * bytesPerSample;
+
+          // Read planar channel buffers into downsampled Uint8Arrays [needCh][outW * outH]
+          const planes = Array.from({ length: needCh }, () => new Uint8Array(outW * outH));
+          let decodedOk = true;
+
+          if (compression === 0) {
+            const dataStart = pos + 2;
+            const channelSize = height * rowBytes;
+            if (dataStart + needCh * channelSize <= st.size) {
+              const rowBuf = Buffer.allocUnsafe(rowBytes);
+              for (let c = 0; c < needCh; c++) {
+                const plane = planes[c];
+                const chBase = dataStart + c * channelSize;
+                for (let oy = 0; oy < outH; oy++) {
+                  fs.readSync(fd, rowBuf, 0, rowBytes, chBase + sampleY[oy] * rowBytes);
+                  const dstRow = oy * outW;
+                  for (let ox = 0; ox < outW; ox++) {
+                    plane[dstRow + ox] = rowBuf[sampleX[ox]];
+                  }
+                }
+              }
+            } else {
+              decodedOk = false;
+            }
+          } else if (compression === 1) {
+            const countSize = version === 2 ? 4 : 2;
+            const tableLen = channels * height * countSize;
+            const tableBuf = readRange(pos + 2, tableLen);
+            if (tableBuf && tableBuf.length === tableLen) {
+              // Precompute byte offsets for every row of the needed channels
+              let curOff = pos + 2 + tableLen;
+              const rowOffs = new Float64Array(needCh * height);
+              const rowLens = new Uint32Array(needCh * height);
+              for (let c = 0; c < needCh; c++) {
+                for (let y = 0; y < height; y++) {
+                  const idx = c * height + y;
+                  const rLen = version === 2
+                    ? tableBuf.readUInt32BE(idx * 4)
+                    : tableBuf.readUInt16BE(idx * 2);
+                  rowOffs[idx] = curOff;
+                  rowLens[idx] = rLen;
+                  curOff += rLen;
+                }
+              }
+              if (curOff <= st.size) {
+                const decodedRow = Buffer.allocUnsafe(rowBytes);
+                let compRowBuf = Buffer.allocUnsafe(Math.min(rowBytes * 2 + 64, 4 * 1024 * 1024));
+                for (let c = 0; c < needCh; c++) {
+                  const plane = planes[c];
+                  for (let oy = 0; oy < outH; oy++) {
+                    const idx = c * height + sampleY[oy];
+                    const rLen = rowLens[idx];
+                    if (rLen > compRowBuf.length) compRowBuf = Buffer.allocUnsafe(rLen);
+                    fs.readSync(fd, compRowBuf, 0, rLen, rowOffs[idx]);
+                    decodedRow.fill(0);
+                    decodePackBitsRow(compRowBuf, 0, rLen, decodedRow, rowBytes);
+                    const dstRow = oy * outW;
+                    for (let ox = 0; ox < outW; ox++) {
+                      plane[dstRow + ox] = decodedRow[sampleX[ox]];
+                    }
+                  }
+                }
+              } else {
+                decodedOk = false;
+              }
+            } else {
+              decodedOk = false;
+            }
+          }
+
+          if (decodedOk) {
+            const pxCount = outW * outH;
+            const bgra = Buffer.allocUnsafe(pxCount * 4);
+            for (let i = 0; i < pxCount; i++) {
+              let r = 0, g = 0, b = 0, a = 255;
+              if (colorMode === 3) {
+                r = planes[0][i];
+                g = needCh > 1 ? planes[1][i] : r;
+                b = needCh > 2 ? planes[2][i] : r;
+                a = needCh > 3 ? planes[3][i] : 255;
+              } else if (colorMode === 4) {
+                // Adobe PSD stores CMYK inverted (255 = 0% ink, 0 = 100% ink)
+                const cVal = planes[0][i];
+                const mVal = needCh > 1 ? planes[1][i] : 255;
+                const yVal = needCh > 2 ? planes[2][i] : 255;
+                const kVal = needCh > 3 ? planes[3][i] : 255;
+                r = (cVal * kVal + 127) >> 8;
+                g = (mVal * kVal + 127) >> 8;
+                b = (yVal * kVal + 127) >> 8;
+                a = needCh > 4 ? planes[4][i] : 255;
+              } else if (colorMode === 1) {
+                r = g = b = planes[0][i];
+                a = needCh > 1 ? planes[1][i] : 255;
+              } else if (colorMode === 2 && palette) {
+                const idx = planes[0][i];
+                r = palette[idx];
+                g = palette[256 + idx];
+                b = palette[512 + idx];
+              }
+              const o = i * 4;
+              // Electron nativeImage.createFromBitmap expects premultiplied BGRA on Windows/macOS
+              if (a === 255) {
+                bgra[o] = b;
+                bgra[o + 1] = g;
+                bgra[o + 2] = r;
+                bgra[o + 3] = 255;
+              } else {
+                bgra[o] = (b * a + 127) >> 8;
+                bgra[o + 1] = (g * a + 127) >> 8;
+                bgra[o + 2] = (r * a + 127) >> 8;
+                bgra[o + 3] = a;
+              }
+            }
+            const ni = nativeImage.createFromBitmap(bgra, { width: outW, height: outH });
+            if (ni && !ni.isEmpty()) {
+              const png = ni.toPNG();
+              if (png && png.length > 64) {
+                return {
+                  dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+                  width,
+                  height,
+                  depth,
+                  colorModeLabel,
+                  source: 'composite',
+                };
+              }
+            }
+          }
+        }
+      }
+
+      if (embeddedThumbDataUrl) {
+        return {
+          dataUrl: embeddedThumbDataUrl,
+          width,
+          height,
+          depth,
+          colorModeLabel,
+          source: 'embedded-thumb',
+        };
+      }
+      return null;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
 function getCardPreviewInfo(filePath, isDirectory) {
   if (!filePath || !fs.existsSync(filePath)) return null;
   if (isDirectory) {
@@ -786,6 +1118,24 @@ async function getQuickLookData(filePath, isDirectory) {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.pdf') {
     return { ok: true, kind: 'pdf' };
+  }
+  if (ext === '.ai' && isPdfCompatibleFile(filePath)) {
+    return { ok: true, kind: 'pdf', isAi: true };
+  }
+  if (ext === '.psd' || ext === '.psb') {
+    const psd = extractPsdPreview(filePath, true);
+    if (psd && psd.dataUrl) {
+      return {
+        ok: true,
+        kind: 'psd-image',
+        ext: ext.slice(1).toUpperCase(),
+        dataUrl: psd.dataUrl,
+        width: psd.width,
+        height: psd.height,
+        depth: psd.depth,
+        colorModeLabel: psd.colorModeLabel,
+      };
+    }
   }
   if (ext === '.docx') {
     if (mammoth) {
@@ -862,4 +1212,6 @@ module.exports = {
   getMimeType,
   getCardPreviewInfo,
   getQuickLookData,
+  extractPsdPreview,
+  isPdfCompatibleFile,
 };
