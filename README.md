@@ -19,8 +19,8 @@
 
 - 🪟 **Microsoft Store 微软商店（最推荐，国内直连免翻墙、官方签名零警告）**：  
   👉 **[前往 Microsoft Store 一键下载安装 Tuck In](https://apps.microsoft.com/detail/9p6m1crp6sc8)**
-- 👉 **GitHub 标准安装版**：前往 **[GitHub Releases 最新版本页](https://github.com/Rain0916/tuck-in/releases/latest)** 下载 `Tuck.In-Setup-1.7.0.exe` — 双击安装，支持自定义目录、创建桌面快捷方式与开机静默自启，覆盖升级不丢配置与文件。
-- 👉 **GitHub 绿色免安装便携版**：下载 `Tuck.In-Portable-1.7.0-win-x64.zip` — 浏览器不会拦截下载，解压后直接双击里面的 **`Tuck In.exe`** 即可使用。
+- 👉 **GitHub 标准安装版**：前往 **[GitHub Releases 最新版本页](https://github.com/Rain0916/tuck-in/releases/latest)** 下载 `Tuck.In-Setup-1.8.0.exe` — 双击安装，支持自定义目录、创建桌面快捷方式与开机静默自启，覆盖升级不丢配置与文件。
+- 👉 **GitHub 绿色免安装便携版**：下载 `Tuck.In-Portable-1.8.0-win-x64.zip` — 浏览器不会拦截下载，解压后直接双击里面的 **`Tuck In.exe`** 即可使用。
 - 💡 **若浏览器下载 `.exe` 时提示「很少有人下载」**：因为开源软件未购买商业签名证书，把鼠标移到该下载条右侧点击 **`···`** → **「保留」** → **「显示详细信息」** → **「仍然保留」** 即可（或直接通过上面的 Microsoft Store / 绿色便携版 `.zip` 安装）。
 
 ---

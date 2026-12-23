@@ -42,8 +42,8 @@ function runScan() {
   const {
     priorityRoots = [],
     cachePath = '',
-    maxFiles = 420000,
-    maxDepth = 12,
+    maxFiles = 2000000,
+    maxDepth = 24,
   } = workerData || {};
 
   const drives = getFixedDrives();
@@ -79,6 +79,7 @@ function runScan() {
     }
     if (process.env.APPDATA) {
       enqueue(path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs'), 0);
+      enqueue(path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Recent'), 0);
     }
   }
 
@@ -196,9 +197,9 @@ function runScan() {
         flushBatch();
       }
       // Keep CPU & disk gentle by yielding briefly every ~45ms
-      if (dirsSinceYield >= 40 && (Date.now() - sliceStart) >= 45) {
+      if (dirsSinceYield >= 120 && (Date.now() - sliceStart) >= 45) {
         dirsSinceYield = 0;
-        setTimeout(step, 8);
+        setTimeout(step, 2);
         return;
       }
     }

@@ -1021,9 +1021,7 @@
     });
     drawerBody.appendChild(linkHead);
 
-    const visibleLinks = q
-      ? (state.linkedFolders || []).filter(lf => lf.name.toLowerCase().includes(q) || lf.dirPath.toLowerCase().includes(q))
-      : (state.linkedFolders || []);
+    const visibleLinks = state.linkedFolders || [];
 
     if (visibleLinks.length) {
       const linkListEl = document.createElement('div');

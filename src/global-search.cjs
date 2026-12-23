@@ -1,8 +1,11 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { Worker } = require('node:worker_threads');
 const { classifyFile } = require('./storage.cjs');
+
+const LIVE_WATCH_SKIP_RE = /\\(\$recycle\.bin|system volume information|node_modules|\.git|__pycache__|\.venv|\.cache|\.npm|temp|tmp|shadercache|gpucache|code cache|crashdumps|appdata\\local\\temp)\\/i;
 
 class GlobalSearchEngine {
   constructor(userDataDir, options = {}) {
@@ -27,6 +30,10 @@ class GlobalSearchEngine {
     this._vaultCache = null;
     this._vaultCacheAt = 0;
     this._statCache = new Map();
+    // Separate live-watched entries map so real-time fs.watch events NEVER mutate worker-indexed dirs[]!
+    this._liveEntries = new Map();
+    this._liveWatchers = new Map();
+    this._scanStartedAt = 0;
     this.status = {
       indexing: false,
       totalCount: 0,
@@ -36,6 +43,90 @@ class GlobalSearchEngine {
     };
 
     this._loadCacheSync();
+    this._syncLiveWatchers();
+  }
+
+  _upsertLiveEntry(fullPath) {
+    if (!fullPath) return;
+    const resolved = path.resolve(fullPath);
+    const low = resolved.toLowerCase();
+    this._statCache.delete(low);
+
+    let st;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      // File/folder was deleted or renamed away; remove from liveEntries & mark missing in statCache
+      this._liveEntries.delete(low);
+      this._statCache.set(low, { missing: true, at: Date.now() });
+      return;
+    }
+
+    const name = path.basename(resolved);
+    if (!name || name.startsWith('~$')) return;
+    const nameLow = name.toLowerCase();
+    if (nameLow === 'desktop.ini' || nameLow === 'thumbs.db' || nameLow === '.ds_store') return;
+    const isD = st.isDirectory();
+    const now = Date.now();
+    this._statCache.set(low, {
+      isDirectory: isD,
+      size: isD ? 0 : st.size,
+      mtimeMs: st.mtimeMs,
+      at: now,
+      missing: false,
+    });
+
+    const dir = path.dirname(resolved);
+    if (this._liveEntries.size > 20000) {
+      const firstKey = this._liveEntries.keys().next().value;
+      if (firstKey !== undefined) this._liveEntries.delete(firstKey);
+    }
+    this._liveEntries.set(low, {
+      name,
+      nameLow,
+      dir,
+      dirLow: dir.toLowerCase(),
+      fullPath: resolved,
+      isDirectory: isD,
+      addedAt: now,
+    });
+  }
+
+  _syncLiveWatchers() {
+    if (process.platform !== 'win32') return;
+    const desired = new Set();
+    const home = os.homedir();
+    for (const sub of ['Desktop', 'Documents', 'Downloads', 'Pictures', 'Videos', 'Music']) {
+      const p = path.join(home, sub);
+      try { if (fs.existsSync(p)) desired.add(path.resolve(p)); } catch {}
+    }
+    for (const r of (this.getPriorityRoots() || [])) {
+      try { if (r && fs.existsSync(r)) desired.add(path.resolve(r)); } catch {}
+    }
+    for (const drv of (this.status.drives || [])) {
+      if (drv && !drv.toUpperCase().startsWith('C:')) {
+        try { if (fs.existsSync(drv)) desired.add(path.resolve(drv)); } catch {}
+      }
+    }
+
+    for (const rootDir of desired) {
+      const key = rootDir.toLowerCase();
+      if (this._liveWatchers.has(key)) continue;
+      try {
+        const w = fs.watch(rootDir, { recursive: true, persistent: false }, (_eventType, relName) => {
+          if (!relName) return;
+          const relStr = String(relName);
+          if (LIVE_WATCH_SKIP_RE.test('\\' + relStr + '\\')) return;
+          const full = path.join(rootDir, relStr);
+          this._upsertLiveEntry(full);
+        });
+        w.on('error', () => {
+          try { w.close(); } catch {}
+          this._liveWatchers.delete(key);
+        });
+        this._liveWatchers.set(key, w);
+      } catch {}
+    }
   }
 
   _emitStatus() {
@@ -143,6 +234,7 @@ class GlobalSearchEngine {
       };
     }
 
+    this._scanStartedAt = Date.now();
     this.status.indexing = true;
     this.status.truncated = false;
     this._emitStatus();
@@ -154,8 +246,8 @@ class GlobalSearchEngine {
       workerData: {
         priorityRoots: this.getPriorityRoots(),
         cachePath: this.cachePath,
-        maxFiles: 420000,
-        maxDepth: 12,
+        maxFiles: 2000000,
+        maxDepth: 24,
       },
     });
     this._worker = worker;
@@ -195,6 +287,11 @@ class GlobalSearchEngine {
           this.isDir = this._staging.isDir;
           this._staging = null;
         }
+        // Keep only live entries touched after this scan started; older ones are already in the fresh index
+        for (const [k, ent] of this._liveEntries.entries()) {
+          if (ent.addedAt < this._scanStartedAt) this._liveEntries.delete(k);
+        }
+        this._statCache.clear();
         this._hasLoadedIndex = true;
         this.status.indexing = false;
         this.status.totalCount = this.names.length;
@@ -202,6 +299,7 @@ class GlobalSearchEngine {
         this.status.lastUpdatedAt = Date.now();
         this.status.truncated = !!msg.truncated;
         this._worker = null;
+        this._syncLiveWatchers();
         this._emitStatus();
       }
     });
@@ -345,6 +443,38 @@ class GlobalSearchEngine {
       });
     }
 
+    // 1.5. Check real-time fs.watch live-created/modified entries (never shifts dirs[] indices!)
+    if (this._liveEntries.size > 0) {
+      for (const [key, le] of this._liveEntries.entries()) {
+        if (seenPaths.has(key)) continue;
+        let ok = true;
+        for (let k = 0; k < nameTokens.length; k++) {
+          if (le.nameLow.indexOf(nameTokens[k]) === -1) { ok = false; break; }
+        }
+        if (ok && pathTokens.length) {
+          const fullLow = le.dirLow + '\\' + le.nameLow;
+          for (let k = 0; k < pathTokens.length; k++) {
+            if (fullLow.indexOf(pathTokens[k]) === -1) { ok = false; break; }
+          }
+        }
+        if (!ok) continue;
+        if (!matchesCategoryFilter(le.name, le.isDirectory)) continue;
+        seenPaths.add(key);
+        totalMatched++;
+        if (candidates.length < MAX_COLLECT) {
+          const vf = vaultMap.get(key) || null;
+          candidates.push({
+            name: le.name,
+            dir: le.dir,
+            fullPath: le.fullPath,
+            isDirectory: le.isDirectory,
+            score: scoreCandidate(le.nameLow, le.dirLow, le.isDirectory, !!vf),
+            vaultItem: vf,
+          });
+        }
+      }
+    }
+
     // 2. Tight in-memory full-disk scan (~2-6ms for 300k+ files)
     const nArr = this.names;
     const nlArr = this.namesLower;
@@ -420,7 +550,10 @@ class GlobalSearchEngine {
         const sKey = c.fullPath.toLowerCase();
         const cached = this._statCache.get(sKey);
         if (cached && (nowMs - cached.at) < 60000) {
-          if (cached.missing) continue;
+          if (cached.missing) {
+            totalMatched = Math.max(0, totalMatched - 1);
+            continue;
+          }
           isDirectory = cached.isDirectory;
           size = cached.size;
           mtimeMs = cached.mtimeMs;
@@ -433,6 +566,7 @@ class GlobalSearchEngine {
             this._statCache.set(sKey, { isDirectory, size, mtimeMs, at: nowMs, missing: false });
           } catch {
             this._statCache.set(sKey, { missing: true, at: nowMs });
+            totalMatched = Math.max(0, totalMatched - 1);
             continue;
           }
         }
@@ -465,6 +599,10 @@ class GlobalSearchEngine {
   }
 
   dispose() {
+    for (const w of this._liveWatchers.values()) {
+      try { w.close(); } catch {}
+    }
+    this._liveWatchers.clear();
     if (this._worker) {
       try {
         this._worker.postMessage({ type: 'cancel' });
