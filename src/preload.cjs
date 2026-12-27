@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('deskTag', {
 
   globalSearch: (query, filter = 'all', limit = 100) =>
     ipcRenderer.invoke('search:query', { query, filter, limit }),
+  warmupSearchIndex: () => ipcRenderer.invoke('search:warmup'),
   getSearchStatus: () => ipcRenderer.invoke('search:status'),
   rebuildSearchIndex: () => ipcRenderer.invoke('search:reindex'),
 
@@ -115,7 +116,15 @@ contextBridge.exposeInMainWorld('deskTag', {
   },
   closeOverlay: () => ipcRenderer.send('overlay:close'),
   focusOverlay: () => ipcRenderer.send('overlay:focus'),
+  startEdgeHintDrag: () => ipcRenderer.send('edge-hint:drag-start'),
+  endEdgeHintDrag: () => ipcRenderer.send('edge-hint:drag-end'),
+  cancelEdgeHintDrag: () => ipcRenderer.send('edge-hint:drag-cancel'),
 
+  onEdgeHintDragging: cb => {
+    const handler = (_ev, data) => cb(data);
+    ipcRenderer.on('edge-hint:dragging', handler);
+    return () => ipcRenderer.removeListener('edge-hint:dragging', handler);
+  },
   onOverlayState: cb => {
     const handler = (_ev, data) => cb(data);
     ipcRenderer.on('overlay:state', handler);

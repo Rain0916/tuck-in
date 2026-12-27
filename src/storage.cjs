@@ -379,6 +379,7 @@ class DeskTagStorage {
       edgeTriggerDelayMs: 80,
       autoHideDelayMs: 160,
       showEdgeHint: true,
+      edgeHintOffsetRatio: 0.5,
       monitorMode: 'primary', // 'primary' | 'active'
       openAtLogin: false,
       enableShortcut: true,
@@ -654,6 +655,9 @@ class DeskTagStorage {
       s.autoHideDelayMs = Math.max(40, Math.min(1500, Math.round(Number(patch.autoHideDelayMs))));
     }
     if (typeof patch.showEdgeHint === 'boolean') s.showEdgeHint = patch.showEdgeHint;
+    if (Number.isFinite(Number(patch.edgeHintOffsetRatio))) {
+      s.edgeHintOffsetRatio = Math.max(0.05, Math.min(0.95, Number(patch.edgeHintOffsetRatio)));
+    }
     if (patch.monitorMode === 'primary' || patch.monitorMode === 'active') s.monitorMode = patch.monitorMode;
     if (typeof patch.openAtLogin === 'boolean') s.openAtLogin = patch.openAtLogin;
     if (typeof patch.enableShortcut === 'boolean') s.enableShortcut = patch.enableShortcut;
@@ -676,11 +680,11 @@ class DeskTagStorage {
     }
     if (Number.isFinite(Number(patch.bubbleWidth))) {
       const bw = Math.round(Number(patch.bubbleWidth));
-      s.bubbleWidth = bw <= 0 ? 0 : Math.max(460, Math.min(2600, bw));
+      s.bubbleWidth = bw <= 0 ? 0 : Math.max(400, Math.min(2600, bw));
     }
     if (Number.isFinite(Number(patch.topBubbleWidth))) {
       const tw = Math.round(Number(patch.topBubbleWidth));
-      s.topBubbleWidth = tw <= 0 ? 0 : Math.max(520, Math.min(3400, tw));
+      s.topBubbleWidth = tw <= 0 ? 0 : Math.max(400, Math.min(3400, tw));
     }
     if (Number.isFinite(Number(patch.topBubbleHeight))) {
       const th = Math.round(Number(patch.topBubbleHeight));

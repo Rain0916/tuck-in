@@ -153,6 +153,12 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
 
+// Keep background memory footprint lean while staying crisp and responsive
+try {
+  app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=256');
+} catch {}
+
 // Allow transparent window smoothly on both Win & Mac
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -200,17 +206,21 @@ let edgeDwellStart = 0;
 let leaveStart = 0;
 let openGraceUntil = 0;
 let hideWindowTimer = 0;
+let idleMainMemTimer = 0;
 let cursorTimer = null;
 let reminderTimer = null;
 let reminderWin = null;
 let reminderWinReady = false;
 const reminderQueue = [];
 let currentReminder = null;
+let isDraggingEdgeHint = false;
+let edgeHintDragTimer = null;
+let edgeHintDragState = null;
 let isQuitting = false;
 
-// LRU thumbnail cache
+// LRU thumbnail cache (bounded to keep main process RAM lean)
 const thumbCache = new Map();
-const MAX_THUMB_CACHE = 240;
+const MAX_THUMB_CACHE = 80;
 
 function getThumbCached(key) {
   if (!thumbCache.has(key)) return undefined;
@@ -231,10 +241,38 @@ function setThumbCached(key, val) {
 
 function getTargetDisplay(cursorPt) {
   const settings = storage.getSettings();
-  if (settings.monitorMode === 'active' && cursorPt) {
-    return screen.getDisplayNearestPoint(cursorPt);
+  if (settings.monitorMode === 'active') {
+    if (cursorPt) {
+      return screen.getDisplayNearestPoint(cursorPt);
+    }
+    if (activeDisplayId != null) {
+      const all = screen.getAllDisplays();
+      const matched = all.find(d => d.id === activeDisplayId);
+      if (matched) return matched;
+    }
+    try {
+      const pt = screen.getCursorScreenPoint();
+      if (pt) return screen.getDisplayNearestPoint(pt);
+    } catch {}
   }
   return screen.getPrimaryDisplay();
+}
+
+function getEdgeHintCenter(display, settings) {
+  const wa = display.workArea;
+  const edge = settings?.dockEdge || 'left';
+  const ratio = Number.isFinite(Number(settings?.edgeHintOffsetRatio))
+    ? Math.max(0.05, Math.min(0.95, Number(settings.edgeHintOffsetRatio)))
+    : 0.5;
+  if (edge === 'top') {
+    const usableW = Math.max(1, wa.width - 128);
+    return { cx: Math.round(wa.x + 64 + usableW * ratio), cy: wa.y + 5 };
+  }
+  const usableH = Math.max(1, wa.height - 128);
+  return {
+    cx: edge === 'right' ? (wa.x + wa.width - 5) : (wa.x + 5),
+    cy: Math.round(wa.y + 64 + usableH * ratio),
+  };
 }
 
 function syncWindowBoundsToDisplay(display, collapsedHintOnly = false) {
@@ -242,13 +280,16 @@ function syncWindowBoundsToDisplay(display, collapsedHintOnly = false) {
   const wa = display.workArea;
   let target;
   if (collapsedHintOnly) {
-    const edge = storage?.getSettings()?.dockEdge || 'left';
+    // Shrink to ONLY the tiny 10x128px (or 128x10px) edge-hint pill region positioned at edgeHintOffsetRatio!
+    const s = storage?.getSettings() || {};
+    const edge = s.dockEdge || 'left';
+    const { cx, cy } = getEdgeHintCenter(display, s);
     if (edge === 'right') {
-      target = { x: wa.x + wa.width - 10, y: wa.y, width: 10, height: wa.height };
+      target = { x: wa.x + wa.width - 10, y: Math.max(wa.y, Math.min(wa.y + wa.height - 128, cy - 64)), width: 10, height: 128 };
     } else if (edge === 'top') {
-      target = { x: wa.x, y: wa.y, width: wa.width, height: 10 };
+      target = { x: Math.max(wa.x, Math.min(wa.x + wa.width - 128, cx - 64)), y: wa.y, width: 128, height: 10 };
     } else {
-      target = { x: wa.x, y: wa.y, width: 10, height: wa.height };
+      target = { x: wa.x, y: Math.max(wa.y, Math.min(wa.y + wa.height - 128, cy - 64)), width: 10, height: 128 };
     }
   } else {
     target = { x: wa.x, y: wa.y, width: wa.width, height: wa.height };
@@ -290,6 +331,10 @@ function openOverlay(display = null, opts = {}) {
   if (hideWindowTimer) {
     clearTimeout(hideWindowTimer);
     hideWindowTimer = 0;
+  }
+  if (idleMainMemTimer) {
+    clearTimeout(idleMainMemTimer);
+    idleMainMemTimer = 0;
   }
   const targetDisplay = display || getTargetDisplay(screen.getCursorScreenPoint());
   syncWindowBoundsToDisplay(targetDisplay);
@@ -354,7 +399,120 @@ function closeOverlay(force = false) {
       }
     }
   }, 210);
+  if (idleMainMemTimer) clearTimeout(idleMainMemTimer);
+  idleMainMemTimer = setTimeout(() => {
+    idleMainMemTimer = 0;
+    if (!isOpen) {
+      thumbCache.clear();
+      allowedSearchMediaPaths.clear();
+    }
+  }, 30000);
+  if (globalSearch) {
+    // Auto-unload 900k search index after 90s idle in background (reloads from SSD in ~0.27s on next search focus)
+    globalSearch.scheduleIdleUnload(90000);
+  }
   rebuildTrayMenu();
+}
+
+function sampleEdgeHintDragPoint(st, pt) {
+  if (!st || !pt) return;
+  const dist = Math.hypot(pt.x - st.startX, pt.y - st.startY);
+  if (!st.moved) {
+    if (dist < 4) return;
+    st.moved = true;
+  }
+  const disp = getTargetDisplay(pt);
+  const wa = disp.workArea;
+  if (disp.id !== st.displayId) {
+    st.displayId = disp.id;
+    activeDisplayId = disp.id;
+    syncWindowBoundsToDisplay(disp, false);
+  }
+
+  let nextEdge = st.edge;
+  const distLeft = Math.abs(pt.x - wa.x);
+  const distRight = Math.abs((wa.x + wa.width) - pt.x);
+  const distTop = Math.abs(pt.y - wa.y);
+  if (distTop < 64 && distTop < distLeft && distTop < distRight) {
+    nextEdge = 'top';
+  } else if (distRight < 72 && distRight < distLeft) {
+    nextEdge = 'right';
+  } else if (distLeft < 72) {
+    nextEdge = 'left';
+  }
+  if (nextEdge !== st.edge) {
+    st.edge = nextEdge;
+    // Switching edges resets grab offset so the strip aligns directly under the cursor on the new edge
+    st.grabOffsetX = 0;
+    st.grabOffsetY = 0;
+  }
+
+  if (st.edge === 'top') {
+    const usableW = Math.max(1, wa.width - 128);
+    st.ratio = Math.max(0.05, Math.min(0.95, ((pt.x - st.grabOffsetX) - (wa.x + 64)) / usableW));
+  } else {
+    const usableH = Math.max(1, wa.height - 128);
+    st.ratio = Math.max(0.05, Math.min(0.95, ((pt.y - st.grabOffsetY) - (wa.y + 64)) / usableH));
+  }
+}
+
+function finishEdgeHintDrag({ commit = true } = {}) {
+  if (edgeHintDragTimer) {
+    clearInterval(edgeHintDragTimer);
+    edgeHintDragTimer = null;
+  }
+  if (!isDraggingEdgeHint) {
+    if (!isOpen && overlayWin && !overlayWin.isDestroyed()) {
+      setIgnoreMouse(true, true);
+    }
+    return;
+  }
+  isDraggingEdgeHint = false;
+  const st = edgeHintDragState;
+  edgeHintDragState = null;
+
+  if (commit && st) {
+    try {
+      const finalPt = screen.getCursorScreenPoint();
+      sampleEdgeHintDragPoint(st, finalPt);
+    } catch {}
+  }
+
+  let next = storage ? storage.getSettings() : null;
+  if (commit && st && st.moved && storage) {
+    next = storage.updateSettings({
+      dockEdge: st.edge,
+      edgeHintOffsetRatio: Number(st.ratio.toFixed(4)),
+      showEdgeHint: true,
+    });
+    activeDisplayId = st.displayId;
+  } else if (st) {
+    // Abnormal cancel or no actual movement (<4px): keep original saved settings and display untouched
+    activeDisplayId = st.initDisplayId;
+  }
+
+  if (next) {
+    notifyRenderer('edge-hint:dragging', {
+      active: false,
+      dockEdge: next.dockEdge,
+      ratio: next.edgeHintOffsetRatio,
+    });
+    notifyRenderer('settings:updated', next);
+  } else {
+    notifyRenderer('edge-hint:dragging', { active: false });
+  }
+  rebuildTrayMenu();
+
+  // Always restore click-through & collapsed tiny strip on the preserved target display
+  if (!isOpen && overlayWin && !overlayWin.isDestroyed()) {
+    setIgnoreMouse(true, true);
+    if (!next || next.showEdgeHint) {
+      syncWindowBoundsToDisplay(getTargetDisplay(null), true);
+      if (!overlayWin.isVisible()) overlayWin.showInactive();
+    } else {
+      overlayWin.hide();
+    }
+  }
 }
 
 function toggleOverlay(focus = true) {
@@ -387,37 +545,40 @@ function isPointInEdgeTrigger(pt, display, settings, extraPad = 0) {
   const wa = display.workArea;
 
   if (edge === 'right') {
-    const inX = pt.x >= b.x + b.width - triggerW && pt.x <= b.x + b.width + 2;
-    if (!inX) return false;
+    const bRight = b.x + b.width;
+    const waRight = wa.x + wa.width;
+    const inPhysical = pt.x >= bRight - triggerW && pt.x <= bRight + 2;
+    const inWorkArea = waRight < bRight && pt.x >= waRight - triggerW && pt.x <= waRight + 2;
+    if (!inPhysical && !inWorkArea) return false;
     if (mode === 'hint') {
-      // Matches .edge-hint-pill (92px tall centered in workArea) + gentle 8px comfort cushion
-      const midY = wa.y + wa.height / 2;
+      const { cy } = getEdgeHintCenter(display, settings);
       const halfH = 46 + 8 + extraPad;
-      return pt.y >= midY - halfH && pt.y <= midY + halfH;
+      return pt.y >= cy - halfH && pt.y <= cy + halfH;
     }
     const mY = mode === 'full' ? 8 : Math.round(wa.height * 0.2);
     return pt.y >= wa.y + mY && pt.y <= wa.y + wa.height - mY;
   }
 
   if (edge === 'top') {
-    const inY = pt.y >= b.y && pt.y <= b.y + triggerW;
-    if (!inY) return false;
+    const inPhysical = pt.y >= b.y - 1 && pt.y <= b.y + triggerW;
+    const inWorkArea = wa.y > b.y && pt.y >= wa.y - 1 && pt.y <= wa.y + triggerW;
+    if (!inPhysical && !inWorkArea) return false;
     if (mode === 'hint') {
-      // Matches .edge-hint-pill (96px wide centered in workArea) + gentle 8px comfort cushion
-      const midX = wa.x + wa.width / 2;
+      const { cx } = getEdgeHintCenter(display, settings);
       const halfW = 48 + 8 + extraPad;
-      return pt.x >= midX - halfW && pt.x <= midX + halfW;
+      return pt.x >= cx - halfW && pt.x <= cx + halfW;
     }
     const mX = mode === 'full' ? 8 : Math.round(wa.width * 0.2);
     return pt.x >= wa.x + mX && pt.x <= wa.x + wa.width - mX;
   }
 
-  const inX = pt.x >= b.x && pt.x <= b.x + triggerW;
-  if (!inX) return false;
+  const inPhysical = pt.x >= b.x - 1 && pt.x <= b.x + triggerW;
+  const inWorkArea = wa.x > b.x && pt.x >= wa.x - 1 && pt.x <= wa.x + triggerW;
+  if (!inPhysical && !inWorkArea) return false;
   if (mode === 'hint') {
-    const midY = wa.y + wa.height / 2;
+    const { cy } = getEdgeHintCenter(display, settings);
     const halfH = 46 + 8 + extraPad;
-    return pt.y >= midY - halfH && pt.y <= midY + halfH;
+    return pt.y >= cy - halfH && pt.y <= cy + halfH;
   }
   const mY = mode === 'full' ? 8 : Math.round(wa.height * 0.2);
   return pt.y >= wa.y + mY && pt.y <= wa.y + wa.height - mY;
@@ -436,7 +597,7 @@ function startCursorPolling() {
     }
 
     if (!isOpen) {
-      if (settings.edgeAutoPopup === false) {
+      if (isDraggingEdgeHint || settings.edgeAutoPopup === false) {
         edgeDwellStart = 0;
         return;
       }
@@ -875,8 +1036,8 @@ function applySystemIntegration() {
     }
   }
 
-  // Edge hint visibility when collapsed (shrink to 10px edge strip + force OS click-through!)
-  if (!isOpen && overlayWin && !overlayWin.isDestroyed()) {
+  // Edge hint visibility when collapsed (shrink to tiny pill + force OS click-through!)
+  if (!isOpen && !isDraggingEdgeHint && overlayWin && !overlayWin.isDestroyed()) {
     setIgnoreMouse(true, true);
     if (s.showEdgeHint) {
       syncWindowBoundsToDisplay(getTargetDisplay(null), true);
@@ -1018,6 +1179,15 @@ function rebuildTrayMenu() {
           },
         },
         { type: 'separator' },
+        {
+          label: tr('trayResetEdgeHint'),
+          click: () => {
+            const next = storage.updateSettings({ edgeHintOffsetRatio: 0.5, showEdgeHint: true });
+            applySystemIntegration();
+            notifyRenderer('settings:updated', next);
+            rebuildTrayMenu();
+          },
+        },
         {
           label: tr('trayOpenLayoutSet'),
           click: () => openOverlay(null, { focus: true, openModal: 'settings' }),
@@ -1169,12 +1339,29 @@ async function pickStorageDirectory() {
 function createOverlayWindow() {
   const primary = screen.getPrimaryDisplay();
   const wa = primary.workArea;
+  const s = storage.getSettings();
+  const shouldOpenOnBoot = !process.argv.includes('--hidden')
+    && (process.argv.includes('--open') || !!s.pinned);
+
+  // Start directly at the tiny collapsed edge-hint strip bounds when booting silently so Chromium GPU never allocates a full-screen swapchain!
+  let initBounds = { x: wa.x, y: wa.y, width: wa.width, height: wa.height };
+  if (!shouldOpenOnBoot) {
+    const edge = s.dockEdge || 'left';
+    const { cx, cy } = getEdgeHintCenter(primary, s);
+    if (edge === 'right') {
+      initBounds = { x: wa.x + wa.width - 10, y: Math.max(wa.y, Math.min(wa.y + wa.height - 128, cy - 64)), width: 10, height: 128 };
+    } else if (edge === 'top') {
+      initBounds = { x: Math.max(wa.x, Math.min(wa.x + wa.width - 128, cx - 64)), y: wa.y, width: 128, height: 10 };
+    } else {
+      initBounds = { x: wa.x, y: Math.max(wa.y, Math.min(wa.y + wa.height - 128, cy - 64)), width: 10, height: 128 };
+    }
+  }
 
   overlayWin = new BrowserWindow({
-    x: wa.x,
-    y: wa.y,
-    width: wa.width,
-    height: wa.height,
+    x: initBounds.x,
+    y: initBounds.y,
+    width: initBounds.width,
+    height: initBounds.height,
     title: 'Tuck In',
     icon: APP_ICON_PATH,
     transparent: true,
@@ -1212,8 +1399,6 @@ function createOverlayWindow() {
   overlayWin.once('ready-to-show', () => {
     // Start silently in the tray/menu bar by default (no flash-open & auto-hide).
     // Only open immediately if user explicitly pinned the drawer or passed --open.
-    const shouldOpenOnBoot = !process.argv.includes('--hidden')
-      && (process.argv.includes('--open') || !!storage.getSettings().pinned);
     if (shouldOpenOnBoot) {
       syncWindowBoundsToDisplay(primary, false);
       openOverlay(primary, { focus: false });
@@ -1227,6 +1412,10 @@ function createOverlayWindow() {
   });
 
   overlayWin.on('blur', () => {
+    if (isDraggingEdgeHint) {
+      finishEdgeHintDrag({ commit: false });
+      return;
+    }
     if (!isOpen || isQuitting || isNativeDragging || lockOpen || hasBlockingModal) return;
     if (storage?.getSettings()?.pinned) return;
     try {
@@ -1240,7 +1429,28 @@ function createOverlayWindow() {
     } catch {}
   });
 
+  overlayWin.on('hide', () => {
+    if (isDraggingEdgeHint) {
+      finishEdgeHintDrag({ commit: false });
+    }
+  });
+
+  overlayWin.webContents.on('render-process-gone', () => {
+    if (isDraggingEdgeHint) {
+      finishEdgeHintDrag({ commit: false });
+    }
+  });
+
+  overlayWin.webContents.on('did-start-navigation', () => {
+    if (isDraggingEdgeHint) {
+      finishEdgeHintDrag({ commit: false });
+    }
+  });
+
   overlayWin.on('closed', () => {
+    if (isDraggingEdgeHint) {
+      finishEdgeHintDrag({ commit: false });
+    }
     overlayWin = null;
   });
 }
@@ -1370,6 +1580,12 @@ function registerIpc() {
       }
     }
     return res;
+  });
+
+  ipcMain.handle('search:warmup', () => {
+    if (!globalSearch) return { indexing: false, totalCount: 0, drives: [], loaded: false };
+    globalSearch.ensureLoaded({ allowBackgroundRefresh: true });
+    return globalSearch.getStatus();
   });
 
   ipcMain.handle('search:status', () => {
@@ -2171,6 +2387,83 @@ foreach ($it in $items) {
       overlayWin.focus();
     }
   });
+
+  // Freely draggable edge-hint strip (tracks cursor smoothly along Left / Right / Top screen edges!)
+  ipcMain.on('edge-hint:drag-start', () => {
+    if (!overlayWin || overlayWin.isDestroyed() || !storage) return;
+    if (hideWindowTimer) { clearTimeout(hideWindowTimer); hideWindowTimer = 0; }
+    if (edgeHintDragTimer) { clearInterval(edgeHintDragTimer); edgeHintDragTimer = null; }
+
+    isDraggingEdgeHint = true;
+    const s = storage.getSettings();
+    const initEdge = s.dockEdge || 'left';
+    const initRatio = Number.isFinite(Number(s.edgeHintOffsetRatio))
+      ? Math.max(0.05, Math.min(0.95, Number(s.edgeHintOffsetRatio)))
+      : 0.5;
+    let startPt = null;
+    try { startPt = screen.getCursorScreenPoint(); } catch {}
+    const initDisplay = getTargetDisplay(startPt);
+    activeDisplayId = initDisplay.id;
+    const initCenter = getEdgeHintCenter(initDisplay, { dockEdge: initEdge, edgeHintOffsetRatio: initRatio });
+    const grabOffsetX = (startPt && initEdge === 'top')
+      ? Math.max(-48, Math.min(48, startPt.x - initCenter.cx))
+      : 0;
+    const grabOffsetY = (startPt && initEdge !== 'top')
+      ? Math.max(-46, Math.min(46, startPt.y - initCenter.cy))
+      : 0;
+
+    edgeHintDragState = {
+      edge: initEdge,
+      ratio: initRatio,
+      displayId: initDisplay.id,
+      initEdge,
+      initRatio,
+      initDisplayId: initDisplay.id,
+      startX: startPt ? startPt.x : initCenter.cx,
+      startY: startPt ? startPt.y : initCenter.cy,
+      grabOffsetX,
+      grabOffsetY,
+      moved: false,
+    };
+
+    // Close sidebar panel cleanly while keeping full-screen transparent drag canvas active on the active display
+    syncWindowBoundsToDisplay(initDisplay, false);
+    if (isOpen) {
+      isOpen = false;
+      hitRects = [];
+      notifyRenderer('overlay:state', { open: false, pinned: s.pinned });
+    }
+    setIgnoreMouse(false, true);
+    notifyRenderer('edge-hint:dragging', { active: true, dockEdge: initEdge, ratio: initRatio });
+
+    edgeHintDragTimer = setInterval(() => {
+      if (!isDraggingEdgeHint || !overlayWin || overlayWin.isDestroyed() || !overlayWin.isVisible()) {
+        finishEdgeHintDrag({ commit: false });
+        return;
+      }
+      try {
+        const pt = screen.getCursorScreenPoint();
+        const prevEdge = edgeHintDragState.edge;
+        const prevRatio = edgeHintDragState.ratio;
+        sampleEdgeHintDragPoint(edgeHintDragState, pt);
+        if (edgeHintDragState.moved && (edgeHintDragState.edge !== prevEdge || Math.abs(edgeHintDragState.ratio - prevRatio) > 0.0001)) {
+          notifyRenderer('edge-hint:dragging', {
+            active: true,
+            dockEdge: edgeHintDragState.edge,
+            ratio: edgeHintDragState.ratio,
+          });
+        }
+      } catch {}
+    }, 16);
+  });
+
+  ipcMain.on('edge-hint:drag-end', () => {
+    finishEdgeHintDrag({ commit: true });
+  });
+
+  ipcMain.on('edge-hint:drag-cancel', () => {
+    finishEdgeHintDrag({ commit: false });
+  });
 }
 
 app.on('second-instance', () => {
@@ -2497,28 +2790,35 @@ app.whenReady().then(() => {
   applySystemIntegration();
   startCursorPolling();
 
-  // Start background full-disk search index refresh gently after startup (cached index is already in RAM)
-  setTimeout(() => {
-    if (!isQuitting && globalSearch) globalSearch.startBackgroundIndex(false);
-  }, 1500);
+  // Full-disk search index is now lazy-loaded on search box focus/query (~0.27s from SSD) and auto-unloaded after 90s idle
+  // to keep background RAM minimal! Real-time fs.watch watchers are already active via GlobalSearchEngine constructor.
 
   // Lightweight background timer for scheduled calendar todo reminders
   if (reminderTimer) clearInterval(reminderTimer);
   setTimeout(checkDueCalendarReminders, 3000);
   reminderTimer = setInterval(checkDueCalendarReminders, 10000);
 
-  screen.on('display-metrics-changed', () => {
+  const handleDisplayTopologyChange = () => {
+    if (isDraggingEdgeHint) {
+      finishEdgeHintDrag({ commit: false });
+      return;
+    }
     if (overlayWin && !overlayWin.isDestroyed()) {
       syncWindowBoundsToDisplay(getTargetDisplay(null), !isOpen);
     }
     positionReminderWindow();
-  });
+  };
+  screen.on('display-metrics-changed', handleDisplayTopologyChange);
+  screen.on('display-removed', handleDisplayTopologyChange);
+  screen.on('display-added', handleDisplayTopologyChange);
 });
 
 app.on('will-quit', () => {
   isQuitting = true;
+  if (idleMainMemTimer) clearTimeout(idleMainMemTimer);
   if (cursorTimer) clearInterval(cursorTimer);
   if (reminderTimer) clearInterval(reminderTimer);
+  if (edgeHintDragTimer) clearInterval(edgeHintDragTimer);
   if (reminderWin && !reminderWin.isDestroyed()) {
     try { reminderWin.destroy(); } catch {}
     reminderWin = null;

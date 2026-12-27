@@ -58,7 +58,7 @@ html, body {
 }
 
 /* ============================================================
-   Collapsed Left-Edge Subtle Hint Strip
+   Collapsed Edge Subtle Hint Strip (Freely Draggable Along Edge!)
    ============================================================ */
 .edge-hint-pill {
   position: fixed;
@@ -72,11 +72,38 @@ html, body {
   box-shadow: 0 0 12px rgba(0, 0, 0, 0.55);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.22s var(--ease-smooth), transform 0.22s var(--ease-smooth);
-  z-index: 20;
+  transition: opacity 0.2s var(--ease-smooth), background 0.16s ease, width 0.14s ease, height 0.14s ease, box-shadow 0.16s ease;
+  z-index: 40;
+}
+/* Invisible expanded grab target around the thin 4px strip so grabbing it is effortless */
+.edge-hint-pill::after {
+  content: '';
+  position: absolute;
+  inset: -6px -8px -6px -2px;
 }
 body.show-edge-hint:not(.overlay-open) .edge-hint-pill {
   opacity: 1;
+}
+body.show-edge-hint.overlay-open .edge-hint-pill {
+  top: var(--edge-hint-pos, 50%);
+  opacity: 0.75;
+  pointer-events: auto;
+  cursor: grab;
+}
+body.show-edge-hint.overlay-open .edge-hint-pill:hover {
+  width: 6px;
+  background: rgba(147, 197, 253, 0.9);
+  box-shadow: 0 0 14px rgba(96, 165, 250, 0.65);
+  opacity: 1;
+}
+body.dragging-edge-hint .edge-hint-pill {
+  top: var(--edge-hint-pos, 50%);
+  width: 6px;
+  background: #60a5fa;
+  box-shadow: 0 0 18px rgba(96, 165, 250, 0.85);
+  opacity: 1 !important;
+  pointer-events: auto;
+  cursor: grabbing;
 }
 
 /* Right-edge & Top-edge hint strip orientations */
@@ -89,6 +116,17 @@ body.dock-right .edge-hint-pill {
   height: 92px;
   border-radius: 5px 0 0 5px;
 }
+body.dock-right .edge-hint-pill::after {
+  inset: -6px -2px -6px -8px;
+}
+body.dock-right.show-edge-hint.overlay-open .edge-hint-pill,
+body.dock-right.dragging-edge-hint .edge-hint-pill {
+  top: var(--edge-hint-pos, 50%);
+}
+body.dock-right.show-edge-hint.overlay-open .edge-hint-pill:hover,
+body.dock-right.dragging-edge-hint .edge-hint-pill {
+  width: 6px;
+}
 body.dock-top .edge-hint-pill {
   left: 50%;
   right: auto;
@@ -97,6 +135,19 @@ body.dock-top .edge-hint-pill {
   width: 96px;
   height: 4px;
   border-radius: 0 0 5px 5px;
+}
+body.dock-top .edge-hint-pill::after {
+  inset: -2px -6px -8px -6px;
+}
+body.dock-top.show-edge-hint.overlay-open .edge-hint-pill,
+body.dock-top.dragging-edge-hint .edge-hint-pill {
+  left: var(--edge-hint-pos, 50%);
+  top: 0;
+}
+body.dock-top.show-edge-hint.overlay-open .edge-hint-pill:hover,
+body.dock-top.dragging-edge-hint .edge-hint-pill {
+  width: 96px;
+  height: 6px;
 }
 
 /* ============================================================
@@ -121,6 +172,10 @@ body.dock-top .edge-hint-pill {
   transform: translateX(-300px);
   pointer-events: none;
   transition: transform 0.17s cubic-bezier(0.32, 0, 0.2, 1), opacity 0.14s ease;
+}
+
+body:not(.overlay-open) .edge-drawer {
+  backdrop-filter: none;
 }
 
 body.overlay-open .edge-drawer {
@@ -847,6 +902,8 @@ body.dock-top .tag-archive-row.tag-drop-after {
   font-weight: 600;
   color: #f3f3f3;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 .tag-browser-title-text {
   overflow: hidden;
@@ -857,9 +914,29 @@ body.dock-top .tag-archive-row.tag-drop-after {
 .tag-browser-sortbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+  flex-wrap: nowrap;
   flex-shrink: 0;
+  gap: 5px;
+}
+
+/* Narrow-bubble responsive header: keep title, view switcher, sort pills & close button 100% readable & clickable */
+.tag-browser-bubble.is-narrow-bubble .tag-browser-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  padding: 10px 12px;
+}
+.tag-browser-bubble.is-narrow-bubble .tag-browser-title {
+  flex: 1 1 100%;
+}
+.tag-browser-bubble.is-narrow-bubble .tag-browser-sortbar {
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.tag-browser-bubble.is-narrow-bubble .tag-sort-btn {
+  padding: 0 7px;
+  font-size: 11px;
 }
 
 .tag-sort-btn {

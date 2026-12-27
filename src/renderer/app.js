@@ -32,10 +32,15 @@
       const key = el.dataset.i18nPh;
       if (key) el.placeholder = I18N.translate(lang, key);
     });
+    const pillEl = document.getElementById('edgeHintPill');
+    if (pillEl) pillEl.title = I18N.translate(lang, 'edgeHintDragTitle');
   }
 
   const state = {
     open: false,
+    hasPointerMovedSinceOpen: false,
+    openPointerOrigin: null,
+    pendingHoverAction: null,
     settings: null,
     tags: [],
     files: [],
@@ -79,8 +84,40 @@
   };
 
   // Thumbnail & rich card preview in-memory caches
+  // Bounded LRU caches to keep renderer & GPU texture RAM lean
   const thumbDataCache = new Map();
+  const MAX_RENDERER_THUMB_CACHE = 80;
   const cardPreviewCache = new Map();
+  const MAX_RENDERER_PREVIEW_CACHE = 60;
+  function getLruCache(map, key) {
+    if (!map.has(key)) return undefined;
+    const val = map.get(key);
+    map.delete(key);
+    map.set(key, val);
+    return val;
+  }
+  function setLruCache(map, key, val, max) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    while (map.size > max) {
+      const oldest = map.keys().next().value;
+      map.delete(oldest);
+    }
+  }
+  function trimLruCache(map, keep) {
+    while (map.size > keep) {
+      const oldest = map.keys().next().value;
+      map.delete(oldest);
+    }
+  }
+  function trySidebarHover(actionFn, targetEl) {
+    if (!state.open || state.modalOpen || state.dragTagId || state.inlineEditing) return;
+    if (!state.hasPointerMovedSinceOpen) {
+      state.pendingHoverAction = { fn: actionFn, el: targetEl || null };
+      return;
+    }
+    actionFn();
+  }
   let thumbQueueRunning = false;
   const thumbQueue = [];
 
@@ -608,7 +645,7 @@
     const key = `${file.fullPath}|${file.mtimeMs}`;
 
     if (thumbDataCache.has(key)) {
-      const cached = thumbDataCache.get(key);
+      const cached = getLruCache(thumbDataCache, key);
       if (cached && imgEl && imgEl.isConnected) {
         imgEl.src = cached;
         imgEl.classList.add('loaded');
@@ -616,7 +653,7 @@
         return;
       }
       if (cardPreviewCache.has(key)) {
-        applyCardPreviewFallback(file, cardEl, cardPreviewCache.get(key));
+        applyCardPreviewFallback(file, cardEl, getLruCache(cardPreviewCache, key));
         return;
       }
     }
@@ -637,7 +674,7 @@
             if (!file.isDirectory) {
               thumbUrl = await api.getThumbnail(file.fullPath, file.mtimeMs, file.category);
             }
-            thumbDataCache.set(key, thumbUrl || null);
+            setLruCache(thumbDataCache, key, thumbUrl || null, MAX_RENDERER_THUMB_CACHE);
             if (thumbUrl && imgEl && imgEl.isConnected) {
               imgEl.src = thumbUrl;
               imgEl.onload = () => {
@@ -655,7 +692,7 @@
                 extUp === 'AI'
               );
               if (pdfThumb) {
-                thumbDataCache.set(key, pdfThumb);
+                setLruCache(thumbDataCache, key, pdfThumb, MAX_RENDERER_THUMB_CACHE);
                 if (imgEl && imgEl.isConnected) {
                   imgEl.src = pdfThumb;
                   imgEl.onload = () => {
@@ -670,10 +707,10 @@
             // Fallback cover: Office (.docx/.pptx/.xlsx/.xls/.doc) / Text / Code / MP3 album art / Folder contents
             const needRichCover = file.isDirectory || file.category === 'document' || file.category === 'code' || file.category === 'audio';
             if (needRichCover) {
-              let info = cardPreviewCache.get(key);
+              let info = getLruCache(cardPreviewCache, key);
               if (info === undefined) {
                 info = await api.getCardPreview(file.fullPath, file.isDirectory);
-                cardPreviewCache.set(key, info || null);
+                setLruCache(cardPreviewCache, key, info || null, MAX_RENDERER_PREVIEW_CACHE);
               }
               if (info && cardEl.isConnected) {
                 applyCardPreviewFallback(file, cardEl, info);
@@ -809,6 +846,7 @@
     btnPinDrawer.classList.toggle('active', !!state.settings.pinned);
     btnPinDrawer.setAttribute('aria-pressed', state.settings.pinned ? 'true' : 'false');
     document.body.classList.toggle('show-edge-hint', !!state.settings.showEdgeHint);
+    applyEdgeHintCssPos(state.settings.dockEdge, state.settings.edgeHintOffsetRatio);
 
     // Sync vault path footer
     const isDeskVault = !!state.settings.isDesktopHiddenVault || baseNameOfPath(state.settings.storageDir) === '.TuckIn收纳箱';
@@ -974,12 +1012,14 @@
 
       row.addEventListener('dblclick', startInlineRename);
       row.addEventListener('mouseenter', () => {
-        if (!state.open || editingName || state.modalOpen || state.dragTagId) return;
+        if (editingName) return;
         if (state.activeTagId === '__search__' && state.searchQuery.trim() && document.activeElement === drawerSearch) return;
-        openTagArchiveBrowser(tag.id, true, row);
+        trySidebarHover(() => openTagArchiveBrowser(tag.id, true, row), row);
       });
       row.addEventListener('click', ev => {
         if (editingName || ev.target.tagName === 'INPUT') return;
+        state.hasPointerMovedSinceOpen = true;
+        state.pendingHoverAction = null;
         if (document.activeElement === drawerSearch) drawerSearch.blur();
         openTagArchiveBrowser(tag.id, false, row);
       });
@@ -1111,12 +1151,14 @@
 
         row.addEventListener('dblclick', startAliasRename);
         row.addEventListener('mouseenter', () => {
-          if (!state.open || editingAlias || state.modalOpen || state.dragTagId) return;
+          if (editingAlias) return;
           if (state.activeTagId === '__search__' && state.searchQuery.trim() && document.activeElement === drawerSearch) return;
-          openTagArchiveBrowser(linkViewId, true, row);
+          trySidebarHover(() => openTagArchiveBrowser(linkViewId, true, row), row);
         });
         row.addEventListener('click', ev => {
           if (editingAlias || ev.target.tagName === 'INPUT') return;
+          state.hasPointerMovedSinceOpen = true;
+          state.pendingHoverAction = null;
           if (document.activeElement === drawerSearch) drawerSearch.blur();
           openTagArchiveBrowser(linkViewId, false, row);
         });
@@ -1189,11 +1231,12 @@
       <span class="tag-archive-count">${count}</span>
     `;
     row.addEventListener('mouseenter', () => {
-      if (!state.open || state.inlineEditing || state.modalOpen) return;
       if (state.activeTagId === '__search__' && state.searchQuery.trim() && document.activeElement === drawerSearch) return;
-      openTagArchiveBrowser(id, true, row);
+      trySidebarHover(() => openTagArchiveBrowser(id, true, row), row);
     });
     row.addEventListener('click', () => {
+      state.hasPointerMovedSinceOpen = true;
+      state.pendingHoverAction = null;
       if (document.activeElement === drawerSearch) drawerSearch.blur();
       openTagArchiveBrowser(id, false, row);
     });
@@ -2008,6 +2051,9 @@
     // Geometry: dock neatly next to the drawer's FINAL resting edge (left / right / top)
     // (never use mid-slide getBoundingClientRect() on sliding axis, which causes overlap on fast hover!)
     const edge = state.settings?.dockEdge || 'left';
+    // Guard against mid-resize transient viewport sizes when expanding from the collapsed 10x128 edge strip
+    const viewW = window.innerWidth >= 480 ? window.innerWidth : (window.screen?.availWidth || 1280);
+    const viewH = window.innerHeight >= 360 ? window.innerHeight : (window.screen?.availHeight || 720);
     const rowEl = anchorRowEl || (isSearch ? (drawerSearch.closest('.drawer-search-wrap') || drawerSearch) : document.querySelector(`.tag-archive-row[data-tid="${CSS.escape(viewId)}"]`));
     const rowRect = rowEl ? rowEl.getBoundingClientRect() : { left: 240, top: 140, width: 90, height: 34 };
     const beakW = 18;
@@ -2018,43 +2064,51 @@
     let dockLeft = 306;
     let dockTop = 22;
     let bW = 920;
-    let bH = Math.max(460, window.innerHeight - 44);
+    let bH = Math.max(460, viewH - 44);
+    let minW = 460;
     let maxW = 1020;
-    let maxH = Math.max(460, window.innerHeight - 44);
+    let maxH = Math.max(460, viewH - 44);
     let targetBeakPos = 120;
 
     if (edge === 'right') {
       const drawerW = edgeDrawer.offsetWidth || 274;
-      const drawerRestingLeft = window.innerWidth - 10 - drawerW;
-      maxW = Math.max(460, drawerRestingLeft - beakW - 4 - 20);
-      bW = savedW > 0 ? Math.max(460, Math.min(maxW, savedW)) : Math.min(1080, maxW);
-      bH = Math.max(460, window.innerHeight - 44);
-      dockLeft = Math.round(drawerRestingLeft - beakW - 4 - bW);
-      dockTop = Math.round((window.innerHeight - bH) / 2);
+      const drawerRestingLeft = viewW - 10 - drawerW;
+      const availW = Math.max(320, drawerRestingLeft - beakW - 4 - 16);
+      maxW = availW;
+      minW = Math.min(460, maxW);
+      bW = savedW > 0 ? Math.max(minW, Math.min(maxW, savedW)) : Math.min(1080, maxW);
+      bH = Math.max(460, viewH - 44);
+      dockLeft = Math.max(8, Math.round(drawerRestingLeft - beakW - 4 - bW));
+      dockTop = Math.round((viewH - bH) / 2);
       const rowCenterY = rowRect.top + rowRect.height / 2;
       targetBeakPos = Math.max(64, Math.min(bH - 64, Math.round(rowCenterY - dockTop)));
     } else if (edge === 'top') {
       const drawerH = edgeDrawer.offsetHeight || 112;
-      const drawerW = edgeDrawer.offsetWidth || (window.innerWidth - 20);
+      const drawerW = edgeDrawer.offsetWidth >= 480 ? edgeDrawer.offsetWidth : (viewW - 20);
       const drawerRestingBottom = 10 + drawerH;
-      // Flush 1:1 width alignment with the top bar + generous height!
-      maxW = Math.max(560, Math.min(window.innerWidth - 20, drawerW));
-      bW = savedTopW > 0 ? Math.max(520, Math.min(maxW, savedTopW)) : maxW;
-      maxH = Math.max(380, window.innerHeight - drawerRestingBottom - beakW - 18);
-      const defaultTopH = Math.max(440, Math.min(maxH, Math.round(maxH * 0.84)));
+      // Flush 1:1 width alignment with the top bar while never overflowing narrow viewports
+      const availW = Math.max(320, Math.min(viewW - 20, drawerW));
+      maxW = availW;
+      minW = Math.min(460, maxW);
+      bW = savedTopW > 0 ? Math.max(minW, Math.min(maxW, savedTopW)) : maxW;
+      maxH = Math.max(360, viewH - drawerRestingBottom - beakW - 18);
+      const defaultTopH = Math.max(360, Math.min(maxH, Math.round(maxH * 0.84)));
       bH = savedTopH > 0 ? Math.max(360, Math.min(maxH, savedTopH)) : defaultTopH;
-      dockLeft = Math.round((window.innerWidth - bW) / 2);
+      dockLeft = Math.max(8, Math.round((viewW - bW) / 2));
       dockTop = Math.round(drawerRestingBottom + beakW + 4);
       const rowCenterX = rowRect.left + rowRect.width / 2;
       targetBeakPos = Math.max(64, Math.min(bW - 64, Math.round(rowCenterX - dockLeft)));
     } else {
       const drawerW = edgeDrawer.offsetWidth || 274;
       const drawerRestingRight = 10 + drawerW;
-      dockLeft = Math.round(drawerRestingRight + beakW + 4);
-      maxW = Math.max(460, window.innerWidth - dockLeft - 20);
-      bW = savedW > 0 ? Math.max(460, Math.min(maxW, savedW)) : Math.min(1080, maxW);
-      bH = Math.max(460, window.innerHeight - 44);
-      dockTop = Math.round((window.innerHeight - bH) / 2);
+      const dockLeftBase = Math.round(drawerRestingRight + beakW + 4);
+      const availW = Math.max(320, viewW - dockLeftBase - 16);
+      maxW = availW;
+      minW = Math.min(460, maxW);
+      bW = savedW > 0 ? Math.max(minW, Math.min(maxW, savedW)) : Math.min(1080, maxW);
+      dockLeft = Math.max(8, Math.min(dockLeftBase, viewW - bW - 8));
+      bH = Math.max(460, viewH - 44);
+      dockTop = Math.round((viewH - bH) / 2);
       const rowCenterY = rowRect.top + rowRect.height / 2;
       targetBeakPos = Math.max(64, Math.min(bH - 64, Math.round(rowCenterY - dockTop)));
     }
@@ -2063,6 +2117,7 @@
     bubble.style.height = `${bH}px`;
     bubble.style.left = `${dockLeft}px`;
     bubble.style.top = `${dockTop}px`;
+    bubble.classList.toggle('is-narrow-bubble', bW < 640);
     bubble._curW = bW;
     bubble._curH = bH;
 
@@ -2116,14 +2171,15 @@
           if (edge === 'right') nextW = startW - dx;
           else if (edge === 'top') nextW = startW + dx * 2 * sideSign;
           else nextW = startW + dx;
-          nextW = Math.round(Math.max(edge === 'top' ? 520 : 460, Math.min(maxW, nextW)));
+          nextW = Math.round(Math.max(minW, Math.min(maxW, nextW)));
           latestW = nextW;
           bubble._curW = nextW;
           bubble.style.width = `${nextW}px`;
+          bubble.classList.toggle('is-narrow-bubble', nextW < 640);
           if (edge === 'right') {
-            bubble.style.left = `${Math.round(drawerRightAnchor - nextW)}px`;
+            bubble.style.left = `${Math.max(8, Math.round(drawerRightAnchor - nextW))}px`;
           } else if (edge === 'top') {
-            const nextLeft = Math.round((window.innerWidth - nextW) / 2);
+            const nextLeft = Math.max(8, Math.round((window.innerWidth - nextW) / 2));
             bubble.style.left = `${nextLeft}px`;
             const curRow = document.querySelector(`.tag-archive-row[data-tid="${CSS.escape(state.activeTagId || viewId)}"]`);
             if (curRow) {
@@ -4021,6 +4077,68 @@
   document.getElementById('chkShowEdgeHint').addEventListener('change', ev => {
     patchSetting({ showEdgeHint: ev.target.checked });
   });
+
+  // Freely draggable edge-hint strip (press & drag along Left / Right / Top screen edges!)
+  const edgeHintPillEl = document.getElementById('edgeHintPill');
+  function applyEdgeHintCssPos(edge, ratio) {
+    const e = edge || state.settings?.dockEdge || 'left';
+    const r = Number.isFinite(Number(ratio)) ? Math.max(0.05, Math.min(0.95, Number(ratio))) : 0.5;
+    if (e === 'top') {
+      const viewW = window.innerWidth >= 480 ? window.innerWidth : (window.screen?.availWidth || 1280);
+      const px = Math.round(64 + Math.max(1, viewW - 128) * r);
+      document.documentElement.style.setProperty('--edge-hint-pos', `${px}px`);
+    } else {
+      const viewH = window.innerHeight >= 360 ? window.innerHeight : (window.screen?.availHeight || 720);
+      const px = Math.round(64 + Math.max(1, viewH - 128) * r);
+      document.documentElement.style.setProperty('--edge-hint-pos', `${px}px`);
+    }
+  }
+  if (edgeHintPillEl) {
+    edgeHintPillEl.title = t('edgeHintDragTitle');
+    let draggingHint = false;
+    let activePointerId = null;
+    edgeHintPillEl.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      draggingHint = true;
+      activePointerId = ev.pointerId;
+      try { edgeHintPillEl.setPointerCapture(ev.pointerId); } catch {}
+      api.startEdgeHintDrag();
+    });
+    const finishHintDrag = (ev, commit = true) => {
+      if (!draggingHint) return;
+      draggingHint = false;
+      const pid = ev?.pointerId ?? activePointerId;
+      activePointerId = null;
+      try { if (pid != null && edgeHintPillEl.hasPointerCapture?.(pid)) edgeHintPillEl.releasePointerCapture(pid); } catch {}
+      if (commit) api.endEdgeHintDrag();
+      else api.cancelEdgeHintDrag();
+    };
+    edgeHintPillEl.addEventListener('pointerup', ev => finishHintDrag(ev, true));
+    edgeHintPillEl.addEventListener('pointercancel', ev => finishHintDrag(ev, false));
+    edgeHintPillEl.addEventListener('lostpointercapture', ev => finishHintDrag(ev, false));
+    window.addEventListener('mouseup', ev => finishHintDrag(ev, true));
+    window.addEventListener('blur', () => finishHintDrag(null, false));
+    window.addEventListener('beforeunload', () => finishHintDrag(null, false));
+    window.addEventListener('keydown', ev => {
+      if (draggingHint && ev.key === 'Escape') {
+        ev.preventDefault();
+        finishHintDrag(null, false);
+      }
+    });
+  }
+  api.onEdgeHintDragging(info => {
+    const active = !!info?.active;
+    document.body.classList.toggle('dragging-edge-hint', active);
+    if (info?.dockEdge) {
+      document.body.classList.remove('dock-left', 'dock-right', 'dock-top');
+      document.body.classList.add(`dock-${info.dockEdge}`);
+    }
+    if (Number.isFinite(Number(info?.ratio))) {
+      applyEdgeHintCssPos(info.dockEdge, info.ratio);
+    }
+  });
   document.getElementById('chkEnableShortcut').addEventListener('change', ev => {
     patchSetting({ enableShortcut: ev.target.checked });
   });
@@ -4164,16 +4282,19 @@
     }
   };
   searchWrapEl.addEventListener('mouseenter', () => {
-    if (!state.open || state.modalOpen || state.dragTagId) return;
-    openSearchIfHasQuery();
+    trySidebarHover(() => openSearchIfHasQuery(), searchWrapEl);
   });
   searchWrapEl.addEventListener('click', ev => {
     if (ev.target && ev.target.closest('#btnClearSearch')) return;
+    state.hasPointerMovedSinceOpen = true;
+    state.pendingHoverAction = null;
+    if (typeof api.warmupSearchIndex === 'function') api.warmupSearchIndex().catch(() => {});
     openSearchIfHasQuery();
   });
   drawerSearch.addEventListener('focus', () => {
     api.focusOverlay();
     scheduleSyncHitRects();
+    if (typeof api.warmupSearchIndex === 'function') api.warmupSearchIndex().catch(() => {});
     openSearchIfHasQuery();
   });
   drawerSearch.addEventListener('compositionend', () => {
@@ -4810,6 +4931,7 @@
   window.addEventListener('drop', ev => ev.preventDefault());
 
   window.addEventListener('resize', () => {
+    if (state.settings) applyEdgeHintCssPos(state.settings.dockEdge, state.settings.edgeHintOffsetRatio);
     if (state.activeTagId) openTagArchiveBrowser(state.activeTagId, true);
     scheduleSyncHitRects();
   });
@@ -4829,14 +4951,82 @@
     }
   }
 
+  // Require genuine pointer motion (>=4px) after drawer opens before hover-opening any bubble
+  window.addEventListener('mousemove', ev => {
+    if (!state.open || state.hasPointerMovedSinceOpen) return;
+    if (!state.openPointerOrigin) {
+      state.openPointerOrigin = { x: ev.clientX, y: ev.clientY };
+      return;
+    }
+    if (Math.hypot(ev.clientX - state.openPointerOrigin.x, ev.clientY - state.openPointerOrigin.y) < 4) {
+      return;
+    }
+    state.hasPointerMovedSinceOpen = true;
+    const pending = state.pendingHoverAction;
+    state.pendingHoverAction = null;
+    if (state.modalOpen || state.dragTagId || state.inlineEditing) return;
+    const under = document.elementFromPoint(ev.clientX, ev.clientY);
+    if (pending && pending.el && pending.el.isConnected && under && pending.el.contains(under)) {
+      pending.fn();
+      return;
+    }
+    const row = under?.closest?.('.tag-archive-row');
+    if (row && row.dataset?.tid) {
+      if (!(state.activeTagId === '__search__' && state.searchQuery.trim() && document.activeElement === drawerSearch)) {
+        openTagArchiveBrowser(row.dataset.tid, true, row);
+      }
+      return;
+    }
+    if (under && searchWrapEl.contains(under)) {
+      openSearchIfHasQuery();
+    }
+  }, { passive: true });
+
+  let idleMemTrimTimer = 0;
+  let idleDeepTrimTimer = 0;
   api.onOverlayState(payload => {
+    const wasOpen = state.open;
     state.open = !!payload?.open;
     document.body.classList.toggle('overlay-open', state.open);
+    if (idleMemTrimTimer) {
+      clearTimeout(idleMemTrimTimer);
+      idleMemTrimTimer = 0;
+    }
+    if (idleDeepTrimTimer) {
+      clearTimeout(idleDeepTrimTimer);
+      idleDeepTrimTimer = 0;
+    }
     if (!state.open) {
+      state.hasPointerMovedSinceOpen = false;
+      state.openPointerOrigin = null;
+      state.pendingHoverAction = null;
       closeTagArchiveBrowser();
       document.getElementById('nodeTagPickerPop')?.remove();
       document.getElementById('ctxMenu')?.remove();
+      // Trim thumbnail & preview caches after 8s idle, then deep-clear at 60s so background renderer RAM stays minimal
+      idleMemTrimTimer = setTimeout(() => {
+        idleMemTrimTimer = 0;
+        if (!state.open && !state.modalOpen) {
+          trimLruCache(thumbDataCache, 12);
+          trimLruCache(cardPreviewCache, 10);
+          state.linkedFilesCache.clear();
+        }
+      }, 8000);
+      idleDeepTrimTimer = setTimeout(() => {
+        idleDeepTrimTimer = 0;
+        if (!state.open && !state.modalOpen) {
+          thumbDataCache.clear();
+          cardPreviewCache.clear();
+          state.linkedFilesCache.clear();
+        }
+      }, 60000);
     } else {
+      if (!wasOpen) {
+        // Wait for real pointer movement (>=4px) so stationary cursor during slide-out never auto-pops a bubble
+        state.hasPointerMovedSinceOpen = false;
+        state.openPointerOrigin = null;
+        state.pendingHoverAction = null;
+      }
       refreshFiles();
     }
     setTimeout(scheduleSyncHitRects, 60);
