@@ -20,11 +20,12 @@ const {
   Notification,
 } = require('electron');
 const { Readable } = require('node:stream');
-const { DeskTagStorage, SYSTEM_DESKTOP_ICONS } = require('./storage.cjs');
+const { DeskTagStorage, SYSTEM_DESKTOP_ICONS, runPublicDesktopCleanupWithRunner } = require('./storage.cjs');
 const { getMimeType, getCardPreviewInfo, getQuickLookData, extractPsdPreview } = require('./preview.cjs');
 const { ScreenGuard } = require('./screen-guard.cjs');
 const { GlobalSearchEngine } = require('./global-search.cjs');
-const { resolveLanguage, translate } = require('./i18n.js');
+const { WebsiteStore, normalizeWebsiteUrl, decodeToSafeIconPng, fetchSiteMetadata } = require('./websites.cjs');
+const { resolveLanguage, translate, formatMoveText } = require('./i18n.js');
 
 const WIN_HIDE_ICONS_REG = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel';
 const WIN_HIDE_ICONS_CLASSIC = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\ClassicStartMenu';
@@ -173,6 +174,7 @@ const APP_ICON_PATH = path.join(ASSETS_DIR, process.platform === 'win32' ? 'app-
 const DRAG_ICON_PATH = path.join(ASSETS_DIR, 'drag-icon.png');
 
 let storage = null;
+let websiteStore = null;
 let screenGuard = null;
 let globalSearch = null;
 const allowedSearchMediaPaths = new Set();
@@ -769,54 +771,37 @@ function isRecentlyRestored(fullPath) {
   return recentlyRestoredPaths.has(normWatchKey(fullPath));
 }
 
-async function elevateRemovePublicDesktopFiles(rawPaths) {
-  if (process.platform !== 'win32' || !storage) return { removedCount: 0, canceled: false };
-  const publicDesktop = storage.getPublicDesktopDir();
-  const safeTargets = [...new Set((rawPaths || []).filter(Boolean))].filter(p => {
-    if (!publicDesktop || !fs.existsSync(p)) return false;
-    const rel = path.relative(path.resolve(publicDesktop), path.resolve(p));
-    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
-  });
-  if (!safeTargets.length) return { removedCount: 0, canceled: false };
-
-  let removedCount = 0;
-  let canceled = false;
+async function elevateRemovePublicDesktopFiles(rawItems) {
+  if (process.platform !== 'win32' || !storage) {
+    return {
+      ok: true,
+      removedCount: 0,
+      recycledPaths: [],
+      missingPaths: [],
+      skippedChanged: [],
+      failedPaths: [],
+      canceled: false,
+      uacInvoked: false,
+    };
+  }
   lockOpen = true;
-  const tmpScript = path.join(os.tmpdir(), `desktag-pubclean-${Date.now()}.ps1`);
-  const tmpList = path.join(os.tmpdir(), `desktag-pubclean-${Date.now()}.json`);
   try {
-    fs.writeFileSync(tmpList, JSON.stringify(safeTargets), 'utf8');
-    const psBody = [
-      '$ErrorActionPreference = "SilentlyContinue"',
-      `$items = Get-Content -LiteralPath '${tmpList.replace(/'/g, "''")}' -Encoding UTF8 | ConvertFrom-Json`,
-      'foreach ($p in $items) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } }',
-    ].join('\r\n');
-    // UTF-8 with BOM so Windows PowerShell 5.1 reads Chinese paths accurately
-    fs.writeFileSync(tmpScript, '\uFEFF' + psBody, 'utf8');
-
-    const elevatedCmd = `Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${tmpScript.replace(/'/g, "''")}')`;
-    await new Promise(resolve => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevatedCmd], {
-        stdio: 'ignore',
-        windowsHide: true,
+    const res = await runPublicDesktopCleanupWithRunner(storage, rawItems, async ({ tmpScript }) => {
+      const elevatedCmd = `Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','${tmpScript.replace(/'/g, "''")}')`;
+      return await new Promise(resolve => {
+        const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', elevatedCmd], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        child.on('exit', code => resolve({ canceled: code !== 0 }));
+        child.on('error', () => resolve({ canceled: true }));
       });
-      child.on('exit', () => resolve());
-      child.on('error', () => resolve());
     });
-
-    for (const p of safeTargets) {
-      if (!fs.existsSync(p)) removedCount++;
-    }
-    if (removedCount < safeTargets.length) canceled = true;
-    if (removedCount > 0) refreshWinDesktopShell();
-  } catch {
-    canceled = true;
+    if (res.removedCount > 0) refreshWinDesktopShell();
+    return res;
   } finally {
-    try { fs.unlinkSync(tmpScript); } catch {}
-    try { fs.unlinkSync(tmpList); } catch {}
     lockOpen = false;
   }
-  return { removedCount, canceled };
 }
 
 function stopDesktopAutoWatcher() {
@@ -852,7 +837,7 @@ function setupDesktopAutoWatcher() {
     const key = normWatchKey(fullPath);
     if (pendingDesktopTimers.has(key)) clearTimeout(pendingDesktopTimers.get(key));
 
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       pendingDesktopTimers.delete(key);
       if (isQuitting || !storage.getSettings().autoWatchDesktop) return;
       if (isRecentlyRestored(fullPath)) return;
@@ -871,16 +856,29 @@ function setupDesktopAutoWatcher() {
       if (prevSize === curSize && prevMtime === curMtime) {
         const nextStable = stableCount + 1;
         if (nextStable >= 1) {
-          const res = storage.autoIngestDesktopPath(fullPath, { requireMatchedSuffix });
+          const res = await storage.autoIngestDesktopPathAsync(fullPath, { requireMatchedSuffix });
           if (res?.ok && res.added?.length) {
             notifyRenderer('files:changed', { reason: 'desktop-auto' });
             notifyRenderer('desktop:auto-ingested', {
               fileName: res.fileName,
               tagName: res.tagName,
             });
+          } else if (res?.partial) {
+            // Partial cross-volume failure: stop blind auto-retry and surface persistent recovery bar!
+            notifyRenderer('files:changed', { reason: 'desktop-auto-partial' });
           } else if (attempts < 12 && res?.errors?.length) {
-            // File might still be locked by writer/browser -> retry gently
-            scheduleCheck(fullPath, curSize, curMtime, 0, attempts + 1, requireMatchedSuffix);
+            const firstErr = res.errors[0];
+            const retryable = !firstErr?.partial
+              && !firstErr?.stagingDir
+              && !firstErr?.conflicts?.length
+              && firstErr?.errorCode !== 'CROSS_VOLUME_RESUME_CONFLICT'
+              && firstErr?.errorCode !== 'STAGING_INTEGRITY_FAILED'
+              && firstErr?.errorCode !== 'JOURNAL_WRITE_FAILED'
+              && firstErr?.errorCode !== 'SRC_MODIFIED_DURING_MOVE'
+              && firstErr?.errorCode !== 'SRC_CHANGED_DURING_MOVE';
+            if (retryable) {
+              scheduleCheck(fullPath, curSize, curMtime, 0, attempts + 1, requireMatchedSuffix);
+            }
           }
           return;
         }
@@ -1302,15 +1300,58 @@ async function pickStorageDirectory() {
       moveFiles = choice.response === 0;
     }
 
-    const mig = storage.migrateStorageDirectory(chosenDir, moveFiles);
-    if (!mig.ok) {
+    const mig = await storage.migrateStorageDirectoryAsync(chosenDir, moveFiles);
+    const uiLang = resolveLanguage(storage.getSettings().language);
+    const formatStageDetails = errs => {
+      const lines = [];
+      for (const e of (errs || [])) {
+        if (e.stagingDir) {
+          const uniq = Array.isArray(e.onlyInStaging) && e.onlyInStaging.length
+            ? ` (${translate(uiLang, 'mvMigLabelOnlyStaging')}: ${e.onlyInStaging.slice(0, 6).join(', ')})`
+            : '';
+          lines.push(`${e.name} -> ${e.stagingDir}${uniq}`);
+        }
+      }
+      return lines.slice(0, 6).join('\n');
+    };
+
+    if (!mig.ok && !mig.switchedStorageDir) {
+      const remainList = Array.isArray(mig.remainingInOldDir) && mig.remainingInOldDir.length
+        ? `\n${translate(uiLang, 'mvMigLabelPending')}: ${mig.remainingInOldDir.slice(0, 8).join(', ')}`
+        : '';
+      const stageNotes = formatStageDetails(mig.errors);
+      const stageBlock = stageNotes ? `\n\n${translate(uiLang, 'mvMigLabelStaging')}:\n${stageNotes}` : '';
       await dialog.showMessageBox(parentWin, {
         type: 'warning',
-        title: '无法迁移目录',
-        message: mig.error || '目录迁移失败',
-        buttons: ['知道了'],
+        title: translate(uiLang, 'mvMigDlgTitleIncomplete'),
+        message: mig.error || translate(uiLang, 'mvMigDlgTitleIncomplete'),
+        detail: `${translate(uiLang, 'mvMigLabelOldDir')}: ${mig.oldDir || cur}\n${translate(uiLang, 'mvMigLabelTargetDir')}: ${mig.targetDir || effectiveDir}${remainList}${stageBlock}`,
+        buttons: ['OK'],
       });
-      return { canceled: true, error: mig.error };
+      if (mig.hasUniqueStagedFiles) notifyRenderer('files:changed', { reason: 'migrate-partial' });
+      return {
+        canceled: true,
+        ok: false,
+        partial: !!mig.partial,
+        hasUniqueStagedFiles: !!mig.hasUniqueStagedFiles,
+        sourceEmpty: !!mig.sourceEmpty,
+        stagingItems: mig.stagingItems || [],
+        error: mig.error,
+        errors: mig.errors || [],
+      };
+    }
+
+    if (mig.partial && mig.errors?.length) {
+      const remainList = (mig.remainingInOldDir || []).slice(0, 8).join(', ');
+      const stageNotes = formatStageDetails(mig.errors);
+      const stageBlock = stageNotes ? `\n\n${translate(uiLang, 'mvMigLabelStaging')}:\n${stageNotes}` : '';
+      await dialog.showMessageBox(parentWin, {
+        type: 'warning',
+        title: translate(uiLang, 'mvMigDlgTitlePartial'),
+        message: mig.error || formatMoveText(uiLang, 'mvMigPartialSwitched', { moved: mig.movedCount || 0, failed: mig.errors.length }),
+        detail: `${translate(uiLang, 'mvMigLabelOldDir')}: ${mig.oldDir || cur}\n${translate(uiLang, 'mvMigLabelTargetDir')}: ${mig.targetDir || effectiveDir}\n${translate(uiLang, 'mvMigLabelPending')}: ${remainList}${stageBlock}`,
+        buttons: ['OK'],
+      });
     }
 
     const nextSettings = mig.settings;
@@ -1324,7 +1365,14 @@ async function pickStorageDirectory() {
     rebuildTrayMenu();
     return {
       canceled: false,
+      ok: !!mig.ok,
+      partial: !!mig.partial,
+      hasUniqueStagedFiles: !!mig.hasUniqueStagedFiles,
+      sourceEmpty: !!mig.sourceEmpty,
+      stagingItems: mig.stagingItems || [],
       storageDir: nextSettings.storageDir,
+      oldDir: mig.oldDir || cur,
+      remainingInOldDir: mig.remainingInOldDir || [],
       settings: nextSettings,
       migrated: moveFiles,
       movedCount: mig.movedCount || 0,
@@ -1464,6 +1512,7 @@ function registerIpc() {
     files: storage.listFiles(),
     linkedFolders: storage.getLinkedFolders(),
     calendarTodos: storage.getCalendarTodos(),
+    websites: websiteStore ? websiteStore.getState() : { folders: [], items: [], totalCount: 0 },
     open: isOpen,
   }));
 
@@ -1531,6 +1580,171 @@ function registerIpc() {
   ipcMain.handle('links:rename-file', (_ev, { linkId, relPath, newName }) => {
     const res = storage.renameLinkedFileOnDisk(linkId, relPath, newName);
     return { ...res, linkedFolders: storage.getLinkedFolders() };
+  });
+
+  // Website Bookmarks (dedicated storage, SSRF-safe metadata/icon fetch, open-by-ID only)
+  const isTrustedOverlaySender = ev => {
+    if (!overlayWin || overlayWin.isDestroyed() || !ev?.sender) return false;
+    if (ev.sender !== overlayWin.webContents) return false;
+    try {
+      const url = ev.senderFrame?.url || ev.sender.getURL() || '';
+      return url.startsWith('file://');
+    } catch {
+      return false;
+    }
+  };
+
+  ipcMain.handle('websites:list', ev => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    return { ok: true, ...websiteStore.getState() };
+  });
+
+  ipcMain.handle('websites:reload', ev => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.reloadFromDisk();
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:create-folder', (ev, { name } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.createFolder(name);
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:rename-folder', (ev, { folderId, name } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.renameFolder(folderId, name);
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:delete-folder', (ev, { folderId, migrateToFolderId, uncategorizedLabel } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.deleteFolder(folderId, migrateToFolderId || null, uncategorizedLabel || '未分类');
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:reorder-folders', (ev, { orderedIds } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.reorderFolders(orderedIds);
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:save-item', (ev, payload = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.saveItem(payload, nativeImage);
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:delete-item', (ev, { itemId } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.deleteItem(itemId);
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:move-item', (ev, { itemId, targetFolderId, targetIndex } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.moveItem(itemId, targetFolderId, targetIndex);
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:reorder-items', (ev, { folderId, orderedIds } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const res = websiteStore.reorderItems(folderId, orderedIds);
+    if (res?.state) notifyRenderer('websites:updated', res.state);
+    return res;
+  });
+
+  ipcMain.handle('websites:fetch-meta', async (ev, { url } = {}) => {
+    if (!isTrustedOverlaySender(ev)) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    try {
+      return await fetchSiteMetadata(url, nativeImage);
+    } catch (err) {
+      return { ok: false, errorCode: 'WEB_FETCH_FAILED', detail: err?.message || String(err), error: err?.message || '获取站点信息失败' };
+    }
+  });
+
+  ipcMain.handle('websites:pick-icon', async ev => {
+    if (!isTrustedOverlaySender(ev)) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    lockOpen = true;
+    try {
+      const parentWin = overlayWin && !overlayWin.isDestroyed() ? overlayWin : undefined;
+      const curLang = resolveLanguage(storage.getSettings()?.language || 'auto', app.getLocale());
+      const res = await dialog.showOpenDialog(parentWin, {
+        title: translate(curLang, 'webIconPickDialogTitle'),
+        filters: [{ name: translate(curLang, 'webIconPickFilter'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'ico', 'bmp'] }],
+        properties: ['openFile'],
+      });
+      if (res.canceled || !res.filePaths?.length) return { canceled: true };
+      const fp = res.filePaths[0];
+      const st = fs.statSync(fp);
+      if (!st.isFile() || st.size > 5 * 1024 * 1024) {
+        return { canceled: false, ok: false, errorCode: 'WEB_ICON_TOO_LARGE', error: '图片文件过大或无效（最大支持 5MB）' };
+      }
+      const rawBuf = fs.readFileSync(fp);
+      let img = nativeImage.createFromBuffer(rawBuf);
+      if (!img || img.isEmpty()) {
+        // Retry with ICO extractor fallback
+        const safePng = decodeToSafeIconPng(rawBuf.subarray(0, Math.min(rawBuf.length, 512 * 1024)), nativeImage);
+        if (!safePng) return { canceled: false, ok: false, errorCode: 'WEB_ICON_PARSE_FAILED', error: '无法解析该图片文件' };
+        return {
+          canceled: false,
+          ok: true,
+          iconDataUrl: `data:image/png;base64,${safePng.toString('base64')}`,
+          iconPngBase64: safePng.toString('base64'),
+        };
+      }
+      const sz = img.getSize();
+      if (sz.width > 128 || sz.height > 128) {
+        const scale = Math.min(128 / sz.width, 128 / sz.height);
+        img = img.resize({
+          width: Math.max(16, Math.round(sz.width * scale)),
+          height: Math.max(16, Math.round(sz.height * scale)),
+          quality: 'best',
+        });
+      }
+      const png = img.toPNG();
+      if (!png || !png.length) return { canceled: false, ok: false, errorCode: 'WEB_ICON_PARSE_FAILED', error: '无法生成图标预览' };
+      return {
+        canceled: false,
+        ok: true,
+        iconDataUrl: `data:image/png;base64,${png.toString('base64')}`,
+        iconPngBase64: png.toString('base64'),
+      };
+    } catch (err) {
+      return { canceled: false, ok: false, errorCode: 'WEB_ICON_PARSE_FAILED', detail: err?.message || String(err), error: '读取图片失败：' + (err?.message || String(err)) };
+    } finally {
+      lockOpen = false;
+    }
+  });
+
+  ipcMain.handle('websites:open', async (ev, { itemId } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const item = websiteStore.getItemById(itemId);
+    if (!item) return { ok: false, errorCode: 'WEB_ITEM_NOT_FOUND', error: '收藏条目不存在' };
+    const norm = normalizeWebsiteUrl(item.url);
+    if (!norm.ok) return { ok: false, errorCode: norm.errorCode || 'WEB_URL_INVALID', error: norm.error };
+    try {
+      await shell.openExternal(norm.url);
+      return { ok: true, url: norm.url };
+    } catch (err) {
+      return { ok: false, errorCode: 'WEB_OPEN_FAILED', detail: err?.message || String(err), error: '无法打开浏览器：' + (err?.message || String(err)) };
+    }
+  });
+
+  ipcMain.handle('websites:copy-url', (ev, { itemId } = {}) => {
+    if (!isTrustedOverlaySender(ev) || !websiteStore) return { ok: false, errorCode: 'WEB_UNAUTHORIZED', error: 'Unauthorized' };
+    const item = websiteStore.getItemById(itemId);
+    if (!item) return { ok: false, errorCode: 'WEB_ITEM_NOT_FOUND', error: '收藏条目不存在' };
+    clipboard.writeText(item.url);
+    return { ok: true, url: item.url };
   });
 
   // Perpetual Calendar Todos & Reminders
@@ -1770,8 +1984,8 @@ function registerIpc() {
     return { ...res, files: storage.listFiles(), tags: storage.getTags() };
   });
 
-  ipcMain.handle('files:ingest', (_ev, { filePaths, tagId, mode }) => {
-    const res = storage.ingestExternalFiles(filePaths, tagId, mode);
+  ipcMain.handle('files:ingest', async (_ev, { filePaths, tagId, mode }) => {
+    const res = await storage.ingestExternalFilesAsync(filePaths, tagId, mode);
     return { ...res, files: storage.listFiles(), tags: storage.getTags() };
   });
 
@@ -1783,7 +1997,7 @@ function registerIpc() {
         properties: ['openFile', 'multiSelections'],
       });
       if (res.canceled || !res.filePaths?.length) return { canceled: true };
-      const out = storage.ingestExternalFiles(res.filePaths, tagId);
+      const out = await storage.ingestExternalFilesAsync(res.filePaths, tagId);
       return { canceled: false, ...out, files: storage.listFiles(), tags: storage.getTags() };
     } finally {
       lockOpen = false;
@@ -1795,7 +2009,7 @@ function registerIpc() {
     return { ...res, files: storage.listFiles() };
   });
 
-  ipcMain.handle('files:restore-origin', (_ev, { relPath }) => {
+  ipcMain.handle('files:restore-origin', async (_ev, { relPath }) => {
     // Prevent desktop auto-watcher from immediately re-ingesting a file the user intentionally restored!
     const files = storage.listFiles();
     const targetFile = files.find(f => f.relPath === relPath);
@@ -1803,7 +2017,7 @@ function registerIpc() {
       const expectedDest = targetFile.originPath || path.join(storage.desktopDir, targetFile.name);
       markRecentlyRestored(expectedDest, 120000);
     }
-    const res = storage.restoreFileToOrigin(relPath);
+    const res = await storage.restoreFileToOriginAsync(relPath);
     if (res?.restoredSystemIconGuid) {
       setWinSystemIconHidden(res.restoredSystemIconGuid, false);
     }
@@ -1811,7 +2025,7 @@ function registerIpc() {
     return { ...res, files: storage.listFiles() };
   });
 
-  ipcMain.handle('files:restore-origin-batch', (_ev, { relPaths }) => {
+  ipcMain.handle('files:restore-origin-batch', async (_ev, { relPaths }) => {
     const list = Array.isArray(relPaths) ? relPaths : [];
     const files = storage.listFiles();
     const byRel = new Map(files.map(f => [f.relPath, f]));
@@ -1823,16 +2037,33 @@ function registerIpc() {
         const expectedDest = targetFile.originPath || path.join(storage.desktopDir, targetFile.name);
         markRecentlyRestored(expectedDest, 120000);
       }
-      const res = storage.restoreFileToOrigin(relPath);
+      const res = await storage.restoreFileToOriginAsync(relPath);
       if (res?.ok) {
         restoredCount++;
         if (res.restoredSystemIconGuid) setWinSystemIconHidden(res.restoredSystemIconGuid, false);
         if (res.restoredTo) markRecentlyRestored(res.restoredTo, 120000);
       } else {
-        errors.push({ relPath, error: res?.error || '还原失败' });
+        errors.push({
+          relPath,
+          error: res?.error || '还原失败',
+          errorCode: res?.errorCode || 'RESTORE_FAILED',
+          partial: !!res?.partial,
+          sourceDir: res?.sourceDir || null,
+          targetDir: res?.targetDir || null,
+          stagingDir: res?.stagingDir || null,
+          onlyInStaging: res?.onlyInStaging || [],
+          remainingInSource: res?.remainingInSource || [],
+        });
       }
     }
-    return { ok: restoredCount > 0, restoredCount, errors, files: storage.listFiles(), tags: storage.getTags() };
+    return {
+      ok: errors.length === 0 && restoredCount > 0,
+      partial: (restoredCount > 0 && errors.length > 0) || errors.some(e => e.partial),
+      restoredCount,
+      errors,
+      files: storage.listFiles(),
+      tags: storage.getTags(),
+    };
   });
 
   ipcMain.handle('files:open', async (_ev, { fullPath }) => {
@@ -1952,26 +2183,48 @@ function registerIpc() {
     }
 
     const res = normalPaths.length
-      ? storage.organizeDesktopFiles({ ...payload, filePaths: normalPaths })
+      ? await storage.organizeDesktopFilesAsync({ ...payload, filePaths: normalPaths })
       : { ok: true, movedCount: 0, errors: [], pendingAdminRemovals: [] };
     res.movedCount = (res.movedCount || 0) + sysMovedCount;
-    let uacCanceled = false;
-    let publicRemovedCount = 0;
 
-    // On Windows, remove already-copied Public Desktop shortcuts via ONE official UAC elevation prompt
-    if (process.platform === 'win32' && res?.ok && Array.isArray(res.pendingAdminRemovals) && res.pendingAdminRemovals.length) {
-      const elev = await elevateRemovePublicDesktopFiles(res.pendingAdminRemovals);
-      publicRemovedCount = elev.removedCount;
-      uacCanceled = elev.canceled;
-    }
-
+    // Item 6: Do NOT auto-trigger UAC permanent delete! Return verified pendingAdminRemovals so the
+    // UI explicitly shows the copied Public Desktop items and asks user confirmation before UAC Recycle Bin removal.
     return {
       ...res,
-      uacCanceled,
-      publicRemovedCount,
+      uacCanceled: false,
+      publicRemovedCount: 0,
       files: storage.listFiles(),
       tags: storage.getTags(),
     };
+  });
+
+  ipcMain.handle('desktop:confirm-public-cleanup', async (_ev, { items }) => {
+    const elev = await elevateRemovePublicDesktopFiles(Array.isArray(items) ? items : []);
+    return {
+      ...elev,
+      ok: !elev.canceled && elev.failedPaths.length === 0 && elev.skippedChanged.length === 0,
+      files: storage.listFiles(),
+      tags: storage.getTags(),
+    };
+  });
+
+  ipcMain.handle('files:list-pending-recoveries', () => {
+    return { ok: true, recoveries: storage.listPendingMoveRecoveries() };
+  });
+
+  ipcMain.handle('files:retry-pending-recovery', async (_ev, { opId, mode }) => {
+    const res = await storage.retryPendingMoveRecoveryAsync(opId, { mode: mode || 'commit-new' });
+    return {
+      ...res,
+      files: storage.listFiles(),
+      tags: storage.getTags(),
+      recoveries: storage.listPendingMoveRecoveries(),
+    };
+  });
+
+  ipcMain.handle('files:dismiss-pending-recovery', (_ev, { opId }) => {
+    storage.dismissPendingMoveRecovery(opId);
+    return { ok: true, recoveries: storage.listPendingMoveRecoveries() };
   });
 
   // Windows native PE icon extractor fallback (handles modern PNG-compressed / high-DPI .exe icons
@@ -2676,6 +2929,7 @@ app.whenReady().then(() => {
   const userDataDir = app.getPath('userData');
   migrateLegacyUserData(userDataDir);
   storage = new DeskTagStorage(userDataDir, app.getPath('desktop'));
+  websiteStore = new WebsiteStore(userDataDir);
   screenGuard = new ScreenGuard();
   globalSearch = new GlobalSearchEngine(userDataDir, {
     getPriorityRoots: () => {
@@ -2703,6 +2957,20 @@ app.whenReady().then(() => {
   protocol.handle('desktag-media', req => {
     try {
       const u = new URL(req.url);
+      if (u.pathname === '/webicon') {
+        const key = String(u.searchParams.get('key') || '').trim();
+        const iconPath = websiteStore ? websiteStore.getIconFilePath(key) : null;
+        if (!iconPath) return new Response('Not found', { status: 404 });
+        const data = fs.readFileSync(iconPath);
+        return new Response(data, {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/png',
+            'Content-Length': String(data.length),
+            'Cache-Control': 'public, max-age=31536000, immutable',
+          },
+        });
+      }
       const absParam = decodeURIComponent(u.searchParams.get('abs') || '');
       const rel = decodeURIComponent(u.searchParams.get('rel') || '');
       const linkId = u.searchParams.get('linkId') || '';

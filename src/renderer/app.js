@@ -17,6 +17,24 @@
     return I18N.translate(getLang(), key, vars);
   }
 
+  function tm(key, vars = null) {
+    return typeof I18N.formatMoveText === 'function'
+      ? I18N.formatMoveText(getLang(), key, vars)
+      : t(key, vars);
+  }
+
+  function tRecErr(errorCode) {
+    return typeof I18N.formatRecoveryError === 'function'
+      ? I18N.formatRecoveryError(getLang(), errorCode)
+      : t('mvRestorePartialToast');
+  }
+
+  function tPubResult(stats) {
+    return typeof I18N.formatPublicCleanupResult === 'function'
+      ? I18N.formatPublicCleanupResult(getLang(), stats)
+      : t('mvPubZeroRecycled');
+  }
+
   function tagLabel(tag) {
     return I18N.translateTagName(getLang(), tag);
   }
@@ -34,6 +52,9 @@
     });
     const pillEl = document.getElementById('edgeHintPill');
     if (pillEl) pillEl.title = I18N.translate(lang, 'edgeHintDragTitle');
+    if (Array.isArray(state?.pendingRecoveries) && state.pendingRecoveries.length) {
+      renderPendingRecoveriesBanner();
+    }
   }
 
   const state = {
@@ -49,6 +70,9 @@
     linkedSubRelById: {},
     linkedFetchSeq: 0,
     calendarTodos: {}, // { 'YYYY-MM-DD': [{ id, text, done, remindTime, notified, createdAt }] }
+    websites: { folders: [], items: [], totalCount: 0 },
+    webActiveFolderId: null,
+    webSearchQuery: '',
     calViewYear: new Date().getFullYear(),
     calViewMonth: new Date().getMonth() + 1, // 1..12
     calSelectedDate: '', // 'YYYY-MM-DD'
@@ -241,7 +265,8 @@
     const rects = [];
     const hasModal = !!state.modalOpen;
     const activePop = document.getElementById('nodeTagPickerPop') || document.getElementById('ctxMenu');
-    const searchFocused = document.activeElement === drawerSearch;
+    const webSearchInput = document.getElementById('webSearchInput');
+    const searchFocused = document.activeElement === drawerSearch || (webSearchInput && document.activeElement === webSearchInput);
     const lockOpen = !!(hasModal || state.inlineEditing || activePop || searchFocused);
 
     if (state.open && edgeDrawer) {
@@ -1042,6 +1067,11 @@
       listEl.appendChild(row);
     }
 
+    // Always place the single "Websites" entry at the end of the tag group, right above the Mapped Folders divider
+    if (webUI) {
+      listEl.appendChild(webUI.createSidebarRow());
+    }
+
     drawerBody.appendChild(listEl);
 
     // 4. Custom Mapped Local Folders (Zero-Copy Live Mirror of Local OS Folders)
@@ -1380,14 +1410,21 @@
         if (fromLinkId && draggedFulls.length) {
           // Dragged from a mapped local folder onto a Tuck In tag -> ingest into Tuck In!
           const res = await api.ingestFiles(draggedFulls, targetTagId);
-          if (res?.ok) {
+          if (res?.files) {
             state.files = res.files;
-            state.tags = res.tags;
+            if (res.tags) state.tags = res.tags;
             clearSelection();
             renderDrawer();
             if (state.activeTagId) openTagArchiveBrowser(state.activeTagId, true);
-            const n = res.added?.length || draggedFulls.length;
+          }
+          const n = res?.added?.length || 0;
+          const errCount = res?.errors?.length || 0;
+          if (res?.ok && n > 0) {
             showToast(targetTagId ? `已将 ${n} 个文件收纳到「${label}」` : `已收纳 ${n} 个文件`);
+          } else if (n > 0 && errCount > 0) {
+            showToast(`已收纳 ${n} 个文件，另有 ${errCount} 项未完成：${res.errors[0]?.error || '请核对原目录'}`);
+          } else if (errCount > 0) {
+            showToast(res.errors[0]?.error || '未能收纳该文件');
           }
           return;
         }
@@ -1415,18 +1452,21 @@
       if (paths.length) {
         const forcedMode = isCopyOnlyDragSource(ev.dataTransfer) ? 'copy' : undefined;
         const res = await api.ingestFiles(paths, targetTagId, forcedMode);
-        if (res?.ok) {
+        if (res?.files) {
           state.files = res.files;
-          state.tags = res.tags;
+          if (res.tags) state.tags = res.tags;
           renderDrawer();
           openTagArchiveBrowser(targetTagId || '__all__', true, row);
-          const n = res.added?.length || 0;
-          if (n > 0) {
-            const verb = res.action === 'copy' ? '复制' : '收纳';
-            showToast(`已${verb} ${n} 个文件到「${label}」`);
-          } else if (res.errors?.length) {
-            showToast(res.errors[0].error || '未能收纳该文件');
-          }
+        }
+        const n = res?.added?.length || 0;
+        const errCount = res?.errors?.length || 0;
+        const verb = res?.action === 'copy' ? '复制' : '收纳';
+        if (res?.ok && n > 0) {
+          showToast(`已${verb} ${n} 个文件到「${label}」`);
+        } else if (n > 0 && errCount > 0) {
+          showToast(`已${verb} ${n} 个文件，另有 ${errCount} 项未完成：${res.errors[0]?.error || '请核对原目录'}`);
+        } else if (errCount > 0) {
+          showToast(res.errors[0]?.error || '未能收纳该文件');
         }
       }
     });
@@ -1795,12 +1835,16 @@
           showToast('已复制完整路径');
         } else if (act === 'ingest') {
           const res = await api.ingestFiles([item.fullPath], null, 'copy');
-          if (res?.ok) {
+          if (res?.files) {
             state.files = res.files;
-            state.tags = res.tags;
+            if (res.tags) state.tags = res.tags;
             renderDrawer();
-            showToast(`已复制「${item.name}」到 Tuck In 收纳箱`);
             runGlobalSearchNow();
+          }
+          if (res?.ok && res?.added?.length) {
+            showToast(`已复制「${item.name}」到 Tuck In 收纳箱`);
+          } else if (res?.errors?.length) {
+            showToast(res.errors[0]?.error || `复制「${item.name}」失败`);
           }
         }
       });
@@ -2014,11 +2058,12 @@
     const isUntagged = viewId === '__untagged__';
     const isCalendar = viewId === '__calendar__';
     const isSearch = viewId === '__search__';
+    const isWebsites = viewId === '__websites__';
     const isLinked = isLinkedViewId(viewId);
     const linkId = isLinked ? getLinkIdFromView(viewId) : null;
     const linkedFolder = isLinked ? getLinkedFolderById(linkId) : null;
-    const tag = (!isAll && !isUntagged && !isCalendar && !isSearch && !isLinked) ? getTagById(viewId) : null;
-    if (!isAll && !isUntagged && !isCalendar && !isSearch && !linkedFolder && !tag) return;
+    const tag = (!isAll && !isUntagged && !isCalendar && !isSearch && !isWebsites && !isLinked) ? getTagById(viewId) : null;
+    if (!isAll && !isUntagged && !isCalendar && !isSearch && !isWebsites && !linkedFolder && !tag) return;
 
     state.activeTagId = viewId;
     if (!keepSort) {
@@ -2337,6 +2382,12 @@
       runGlobalSearchNow();
       return;
     }
+    if (isWebsites && webUI) {
+      clearSelection();
+      state.visibleFiles = [];
+      webUI.renderBubble(winEl);
+      return;
+    }
 
     const titleText = isLinked ? linkedFolder.name : (isAll ? t('allFilesTitle') : (isUntagged ? t('untaggedTitle') : tagLabel(tag)));
     const dropTagId = tag ? tag.id : null;
@@ -2374,17 +2425,21 @@
         return;
       }
       const res = await api.ingestFiles(paths, dropTagId, forcedMode);
-      if (res?.ok) {
+      if (res?.files) {
         state.files = res.files;
-        state.tags = res.tags;
+        if (res.tags) state.tags = res.tags;
         renderDrawer();
         openTagArchiveBrowser(viewId, true);
-        const n = res.added?.length || 0;
-        if (n > 0) {
-          showToast(`已${res.action === 'copy' ? '复制' : '收纳'} ${n} 个文件到「${titleText}」`);
-        } else if (res.errors?.length) {
-          showToast(res.errors[0].error || '未能收纳该文件');
-        }
+      }
+      const n = res?.added?.length || 0;
+      const errCount = res?.errors?.length || 0;
+      const verb = res?.action === 'copy' ? '复制' : '收纳';
+      if (res?.ok && n > 0) {
+        showToast(`已${verb} ${n} 个文件到「${titleText}」`);
+      } else if (n > 0 && errCount > 0) {
+        showToast(`已${verb} ${n} 个文件，另有 ${errCount} 项未完成：${res.errors[0]?.error || '请核对原目录'}`);
+      } else if (errCount > 0) {
+        showToast(res.errors[0]?.error || '未能收纳该文件');
       }
     };
 
@@ -2416,6 +2471,14 @@
       },
     ];
 
+    const getViewModeKey = () => {
+      if (!isLinked || !linkId) return viewId;
+      const normSub = String(state.linkedSubRelById[linkId] || '')
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '');
+      return normSub ? `${viewId}/${normSub.toLowerCase()}` : viewId;
+    };
+
     const getViewModeFor = vid => {
       const m = state.settings?.viewModes?.[vid];
       return (m === 'large' || m === 'small' || m === 'list') ? m : (state.settings?.viewMode || 'small');
@@ -2423,7 +2486,7 @@
 
     const renderInner = () => {
       stopInlineMedia();
-      const viewMode = getViewModeFor(viewId);
+      const viewMode = getViewModeFor(getViewModeKey());
       const isListMode = viewMode === 'list';
       const files = getFilesForView(viewId).slice();
       const orderList = tag && Array.isArray(tag.order) ? tag.order : [];
@@ -2747,10 +2810,10 @@
       winEl.querySelectorAll('.view-mode-btn[data-view]').forEach(btn => {
         btn.addEventListener('click', async () => {
           const nextView = btn.dataset.view;
-          const curView = getViewModeFor(viewId);
+          const viewKey = getViewModeKey();
+          const curView = getViewModeFor(viewKey);
           if (!nextView || nextView === curView) return;
-          const nextMap = { ...(state.settings?.viewModes || {}), [viewId]: nextView };
-          const nextSettings = await api.updateSettings({ viewModes: nextMap });
+          const nextSettings = await api.updateSettings({ viewModes: { [viewKey]: nextView } });
           state.settings = nextSettings;
           renderInner();
         });
@@ -3504,15 +3567,19 @@
         openTagColorPicker(selectedFiles, { getBoundingClientRect: () => anchorRect });
       } else if (act === 'batchRestore') {
         const res = await api.restoreFilesToOriginBatch(restorable.map(f => f.relPath));
-        if (res?.ok) {
+        if (res?.files) {
           state.files = res.files;
           state.tags = res.tags || state.tags;
           clearSelection();
           renderDrawer();
           if (state.activeTagId) openTagArchiveBrowser(state.activeTagId, true);
+        }
+        if (res?.ok) {
           showToast(`已将 ${res.restoredCount} 个文件还原回原位置`);
+        } else if (res?.restoredCount > 0 && res?.errors?.length) {
+          showToast(`已还原 ${res.restoredCount} 项，另有 ${res.errors.length} 项未完成：${res.errors[0]?.error || '请核对源与目标目录'}`);
         } else {
-          showToast('批量还原失败');
+          showToast(res?.errors?.[0]?.error || '批量还原失败');
         }
       } else if (act === 'batchClearSel') {
         clearSelection();
@@ -3608,11 +3675,16 @@
         showToast('已复制文件路径');
       } else if (act === 'restore') {
         const res = await api.restoreFileToOrigin(file.relPath);
-        if (res?.ok) {
+        if (res?.files) {
           state.files = res.files;
           renderDrawer();
           if (state.activeTagId) openTagArchiveBrowser(state.activeTagId, true);
-          showToast('已还原回原位置');
+        }
+        if (res?.ok) {
+          showToast(res.usedDesktopFallback ? t('mvRestoreFallbackDesktop') : t('mvRestoreDone'));
+        } else if (res?.partial || res?.stagingDir) {
+          await refreshPendingMoveRecoveries();
+          showToast(t('mvRestorePartialToast'));
         } else {
           showToast(res?.error || '还原失败');
         }
@@ -3881,14 +3953,23 @@
       await refreshFiles();
       populateSettingsUI();
       if (res.migrated) {
-        const errHint = res.errors?.length ? `（${res.errors.length} 项因占用跳过）` : '';
-        const label = res.usedDesktopHiddenVault ? '桌面隐藏收纳箱（不再摆到桌面）' : `「${baseNameOfPath(res.storageDir)}」`;
-        showToast(`已切换至${label}并一键迁移 ${res.movedCount || 0} 项${errHint}`);
+        const label = res.usedDesktopHiddenVault ? t('mvMigDesktopVaultLabel') : `「${baseNameOfPath(res.storageDir)}」`;
+        if (res.partial || res.errors?.length) {
+          await refreshPendingMoveRecoveries();
+          showToast(t('mvMigPartialSwitched', { moved: res.movedCount || 0, failed: res.errors?.length || 0 }));
+        } else {
+          showToast(t('mvMigSwitchedAndMoved', { target: label, count: res.movedCount || 0 }));
+        }
       } else if (res.usedDesktopHiddenVault) {
-        showToast('已将桌面设为收纳目录（自动存入桌面隐藏收纳箱，不再摆到桌面上）');
+        showToast(t('mvMigSwitchedDesktopVault'));
       } else {
-        showToast(`已切换保存目录：${baseNameOfPath(res.storageDir)}`);
+        showToast(t('mvMigSwitchedDir', { target: baseNameOfPath(res.storageDir) }));
       }
+    } else if (res && res.errorCode === 'SOURCE_DIR_UNREACHABLE') {
+      showToast(t('mvMigSourceUnreachable', { dir: res.oldDir || '' }));
+    } else if (res && res.hasUniqueStagedFiles) {
+      await refreshPendingMoveRecoveries();
+      showToast(t('mvMigFailedWithStaging', { failed: res.errors?.length || 1 }));
     }
   });
   document.getElementById('btnSetOpenDir').addEventListener('click', () => api.openStorageDir());
@@ -4199,14 +4280,23 @@
       state.settings = res.settings;
       await refreshFiles();
       if (res.migrated) {
-        const errHint = res.errors?.length ? `（${res.errors.length} 项因占用跳过）` : '';
-        const label = res.usedDesktopHiddenVault ? '桌面隐藏收纳箱（不再摆到桌面）' : `「${baseNameOfPath(res.storageDir)}」`;
-        showToast(`已切换至${label}并一键迁移 ${res.movedCount || 0} 项${errHint}`);
+        const label = res.usedDesktopHiddenVault ? t('mvMigDesktopVaultLabel') : `「${baseNameOfPath(res.storageDir)}」`;
+        if (res.partial || res.errors?.length) {
+          await refreshPendingMoveRecoveries();
+          showToast(t('mvMigPartialSwitched', { moved: res.movedCount || 0, failed: res.errors?.length || 0 }));
+        } else {
+          showToast(t('mvMigSwitchedAndMoved', { target: label, count: res.movedCount || 0 }));
+        }
       } else if (res.usedDesktopHiddenVault) {
-        showToast('已将桌面设为收纳目录（自动存入桌面隐藏收纳箱，不再摆到桌面上）');
+        showToast(t('mvMigSwitchedDesktopVault'));
       } else {
-        showToast(`已切换保存目录：${baseNameOfPath(res.storageDir)}`);
+        showToast(t('mvMigSwitchedDir', { target: baseNameOfPath(res.storageDir) }));
       }
+    } else if (res && res.errorCode === 'SOURCE_DIR_UNREACHABLE') {
+      showToast(t('mvMigSourceUnreachable', { dir: res.oldDir || '' }));
+    } else if (res && res.hasUniqueStagedFiles) {
+      await refreshPendingMoveRecoveries();
+      showToast(t('mvMigFailedWithStaging', { failed: res.errors?.length || 1 }));
     }
   });
   btnOrganizeDesktop.addEventListener('click', openOrganizeModal);
@@ -4249,20 +4339,23 @@
         mode: state.organizeMode,
         targetTagId: state.organizeTargetTagId,
       });
-      if (res?.ok) {
+      if (res?.files) {
         state.files = res.files;
-        state.tags = res.tags;
+        if (res.tags) state.tags = res.tags;
         closeOrganizeModal();
         renderDrawer();
         openTagArchiveBrowser(state.organizeMode === 'single' ? state.organizeTargetTagId : '__all__', true);
-        if (res.uacCanceled) {
-          showToast(`已将 ${res.movedCount} 个快捷方式收入「应用」；因未授权管理员权限，公用桌面原图标未移除`);
-        } else {
-          const errHint = res.errors?.length ? `（${res.errors.length} 项因权限或占用跳过）` : '';
-          showToast(`已成功整理 ${res.movedCount} 个桌面文件到保存目录${errHint}`);
-        }
+      }
+      if (Array.isArray(res?.pendingAdminRemovals) && res.pendingAdminRemovals.length > 0) {
+        openPublicDesktopCleanupConfirmModal(res.pendingAdminRemovals, res.movedCount || 0);
+      } else if (res?.ok) {
+        showToast(`已成功整理 ${res.movedCount} 个桌面文件到保存目录`);
+      } else if (res?.movedCount > 0 && res?.errors?.length) {
+        await refreshPendingMoveRecoveries();
+        showToast(t('mvMigPartialSwitched', { moved: res.movedCount, failed: res.errors.length }));
       } else {
-        showToast(res?.error || '整理失败');
+        await refreshPendingMoveRecoveries();
+        showToast(res?.errors?.[0]?.error || res?.error || '整理失败');
       }
     } catch (err) {
       showToast(`整理失败：${err?.message || err}`);
@@ -4833,6 +4926,7 @@
     const typing = ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA' || ev.target.isContentEditable);
 
     if (ev.key === 'Escape') {
+      if (webUI && webUI.hasOpenWebsiteModal()) { webUI.closeWebsiteModal(); return; }
       const iosPop = document.querySelector('.ios-folder-backdrop');
       if (iosPop) { iosPop.remove(); scheduleSyncHitRects(); return; }
       if (state.modalOpen === 'quicklook') { closeQuickLook(); return; }
@@ -4840,6 +4934,7 @@
       if (state.modalOpen === 'organize') { closeOrganizeModal(); return; }
       if (document.getElementById('nodeTagPickerPop')) { document.getElementById('nodeTagPickerPop').remove(); scheduleSyncHitRects(); return; }
       if (document.getElementById('ctxMenu')) { document.getElementById('ctxMenu').remove(); scheduleSyncHitRects(); return; }
+      if (webUI && webUI.handleEscape()) return;
       if (state.selectedRelPaths.size > 1) {
         clearSelection();
         syncCardSelectionUI(document.querySelector('#tagArchiveBrowser .tag-browser-win'));
@@ -4917,12 +5012,20 @@
     const forcedMode = isCopyOnlyDragSource(ev.dataTransfer) ? 'copy' : undefined;
     const activeTag = state.activeTagId && !state.activeTagId.startsWith('__') ? state.activeTagId : null;
     const res = await api.ingestFiles(paths, activeTag, forcedMode);
-    if (res?.ok) {
+    if (res?.files) {
       state.files = res.files;
-      state.tags = res.tags;
+      if (res.tags) state.tags = res.tags;
       renderDrawer();
       openTagArchiveBrowser(activeTag || '__all__', true);
-      if (res.added?.length) showToast(`已收纳 ${res.added.length} 个文件`);
+    }
+    const n = res?.added?.length || 0;
+    const errCount = res?.errors?.length || 0;
+    if (res?.ok && n > 0) {
+      showToast(`已收纳 ${n} 个文件`);
+    } else if (n > 0 && errCount > 0) {
+      showToast(`已收纳 ${n} 个文件，另有 ${errCount} 项未完成：${res.errors[0]?.error || '请核对原目录'}`);
+    } else if (errCount > 0) {
+      showToast(res.errors[0]?.error || '未能收纳该文件');
     }
   });
 
@@ -4936,6 +5039,21 @@
     scheduleSyncHitRects();
   });
 
+  const webUI = window.TuckInWebsitesUI
+    ? window.TuckInWebsitesUI.createWebsitesController({
+        api,
+        state,
+        t,
+        escapeHtml,
+        showToast,
+        renderDrawer,
+        trySidebarHover,
+        openTagArchiveBrowser,
+        scheduleSyncHitRects,
+        closeTagArchiveBrowser,
+      })
+    : null;
+
   // ============================================================================
   // IPC Subscriptions & Boot
   // ============================================================================
@@ -4947,7 +5065,10 @@
       state.linkedFolders = res.linkedFolders || state.linkedFolders;
       state.settings = res.settings || state.settings;
       renderDrawer();
-      if (state.activeTagId) openTagArchiveBrowser(state.activeTagId, true);
+      // Never clobber an open Websites view or in-progress form when unrelated disk files change
+      if (state.activeTagId && state.activeTagId !== '__websites__') {
+        openTagArchiveBrowser(state.activeTagId, true);
+      }
     }
   }
 
@@ -5000,6 +5121,7 @@
       state.hasPointerMovedSinceOpen = false;
       state.openPointerOrigin = null;
       state.pendingHoverAction = null;
+      if (webUI) webUI.closeWebsiteModal();
       closeTagArchiveBrowser();
       document.getElementById('nodeTagPickerPop')?.remove();
       document.getElementById('ctxMenu')?.remove();
@@ -5041,8 +5163,242 @@
     }
   });
 
+  // ============================================================================
+  // Persistent Cross-Volume Move Recovery Banner & Public Desktop Cleanup Modal
+  // (Items C, D, E, F: offline-safe, 51+ scrollable, shortcut old-backup recovery, 7-language)
+  // ============================================================================
+  state.pendingRecoveries = [];
+  state.showAllRecoveries = false;
+
+  async function refreshPendingMoveRecoveries() {
+    if (typeof api.listPendingMoveRecoveries !== 'function') return;
+    try {
+      const res = await api.listPendingMoveRecoveries();
+      state.pendingRecoveries = Array.isArray(res?.recoveries) ? res.recoveries : [];
+      renderPendingRecoveriesBanner();
+    } catch {}
+  }
+
+  function renderPendingRecoveriesBanner() {
+    let banner = document.getElementById('pendingRecoveryBanner');
+    const list = Array.isArray(state.pendingRecoveries) ? state.pendingRecoveries : [];
+    if (!list.length) {
+      state.showAllRecoveries = false;
+      if (banner) banner.remove();
+      return;
+    }
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'pendingRecoveryBanner';
+      banner.style.cssText = 'margin:6px 10px 4px;padding:8px 10px;border-radius:10px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#fde68a;font-size:11px;line-height:1.45;display:flex;flex-direction:column;gap:6px;';
+      const host = edgeDrawer.querySelector('.drawer-search-wrap')?.parentElement || edgeDrawer;
+      const anchor = edgeDrawer.querySelector('.drawer-search-wrap');
+      if (anchor && anchor.parentElement === host) host.insertBefore(banner, anchor.nextSibling);
+      else host.prepend(banner);
+    }
+    const visibleList = state.showAllRecoveries ? list : list.slice(0, 3);
+    const itemsHtml = visibleList.map(r => {
+      const stState = r.statusState || (r.committed ? 'cleanup-pending' : (r.reachability === 'offline' || !r.stagingExists ? 'offline' : (r.canCommitDirectly ? 'ready-commit' : 'partial')));
+      const isOffline = stState === 'offline';
+      const isShortcut = r.kind === 'shortcut-replace';
+      const hasUniqueOnly = !isOffline && Array.isArray(r.onlyInStaging) && r.onlyInStaging.length > 0;
+      const hasVerifiedStg = !isOffline && !hasUniqueOnly && Array.isArray(r.verifiedInStaging) && r.verifiedInStaging.length > 0;
+      const uniq = hasUniqueOnly
+        ? `<div>${escapeHtml(t('mvMigLabelOnlyStaging'))}: ${escapeHtml(r.onlyInStaging.slice(0, 4).join(', '))}</div>`
+        : hasVerifiedStg
+          ? `<div>${escapeHtml(t('mvMigLabelVerifiedStaging'))}: ${escapeHtml(r.verifiedInStaging.slice(0, 4).join(', '))}</div>`
+          : '';
+
+      let statusNote = '';
+      if (stState === 'cleanup-pending') {
+        statusNote = `<div data-rec-status="cleanup-pending" style="opacity:0.95;color:#fde68a;">${escapeHtml(t('mvRecCleanupPending'))}</div>`;
+      } else if (stState === 'offline') {
+        statusNote = `<div data-rec-status="offline" style="opacity:0.95;color:#fca5a5;">${escapeHtml(t('mvRecOffline'))}</div>`;
+      } else if (stState === 'quarantine-offline') {
+        statusNote = `<div data-rec-status="quarantine-offline" style="opacity:0.95;color:#fca5a5;">${escapeHtml(t('mvRecQuarantineOffline'))}</div>`;
+      } else if (stState === 'corrupted') {
+        statusNote = `<div data-rec-status="corrupted" style="opacity:0.95;color:#fca5a5;">${escapeHtml(t('mvRecCorrupted'))}</div>`;
+      } else if (stState === 'target-occupied') {
+        statusNote = `<div data-rec-status="target-occupied" style="opacity:0.95;color:#fca5a5;">${escapeHtml(t('mvRecTargetOccupied'))}</div>`;
+      } else if (stState === 'quarantine-conflict') {
+        statusNote = `<div data-rec-status="quarantine-conflict" style="opacity:0.95;color:#fca5a5;">${escapeHtml(t('mvRecQuarantineConflict'))}</div>`;
+      } else if (stState === 'quarantine-blocked') {
+        statusNote = `<div data-rec-status="quarantine-blocked" style="opacity:0.95;color:#fde68a;">${escapeHtml(t('mvRecQuarantineBlocked'))}</div>`;
+      } else if (!isShortcut && stState === 'ready-commit' && r.canCommitDirectly === true) {
+        statusNote = `<div data-rec-status="ready" style="opacity:0.95;">${escapeHtml(t('mvRecReadyCommit'))}</div>`;
+      } else if (stState === 'unverified' || (!isShortcut && !r.sourceExists)) {
+        statusNote = `<div data-rec-status="unverified" style="opacity:0.95;color:#fca5a5;">${escapeHtml(t('mvRecUnverified'))}</div>`;
+      }
+
+      const shortcutPathsHtml = isShortcut
+        ? `${r.oldBackupPath ? `<div style="opacity:0.85;word-break:break-all;">${escapeHtml(t('mvRecOldBackupLabel'))}: ${escapeHtml(r.oldBackupPath)}</div>` : ''}
+           ${r.newStagingPath ? `<div style="opacity:0.85;word-break:break-all;">${escapeHtml(t('mvRecNewStagingLabel'))}: ${escapeHtml(r.newStagingPath)}</div>` : ''}`
+        : `${r.stagingDir ? `<div style="opacity:0.85;word-break:break-all;">${escapeHtml(t('mvMigLabelStaging'))}: ${escapeHtml(r.stagingDir)}</div>` : ''}`;
+
+      const openQBtn = r.quarantineDir && r.quarantineExists
+        ? `<button type="button" class="btn-soft web-mini-btn" data-rec-act="open-q" data-rec-id="${escapeHtml(r.opId)}">${escapeHtml(t('mvRecOpenQuarantine'))}</button>`
+        : '';
+
+      const unsafeRetryStates = new Set(['quarantine-conflict', 'corrupted', 'unverified', 'cleanup-pending']);
+      const actionButtons = isShortcut
+        ? `${stState !== 'cleanup-pending' && r.canRestoreOld === true ? `<button type="button" class="btn-hi web-mini-btn" data-rec-act="restore-old" data-rec-id="${escapeHtml(r.opId)}">${escapeHtml(t('mvRecRestoreOldBtn'))}</button>` : ''}
+           ${stState !== 'cleanup-pending' && r.canCommitDirectly === true ? `<button type="button" class="btn-hi web-mini-btn" data-rec-act="retry" data-rec-id="${escapeHtml(r.opId)}">${escapeHtml(t('mvRecCommitNewBtn'))}</button>` : ''}`
+        : `${!isOffline && r.stagingDir && r.stagingExists ? `<button type="button" class="btn-soft web-mini-btn" data-rec-act="open-stg" data-rec-id="${escapeHtml(r.opId)}">${escapeHtml(t('mvRecOpenStaging'))}</button>` : ''}
+           ${openQBtn}
+           ${!unsafeRetryStates.has(stState) ? `<button type="button" class="btn-hi web-mini-btn" data-rec-act="retry" data-rec-id="${escapeHtml(r.opId)}">${escapeHtml(t('mvRecRetry'))}</button>` : ''}`;
+
+      return `
+        <div data-rec-opid="${escapeHtml(r.opId)}" style="border-top:1px solid rgba(245,158,11,0.22);padding-top:5px;display:flex;flex-direction:column;gap:3px;">
+          <div style="font-weight:600;word-break:break-all;">${escapeHtml(r.name || baseNameOfPath(r.sourceDir || r.stagingDir || r.quarantineDir))}</div>
+          <div style="opacity:0.85;word-break:break-all;">${escapeHtml(t('mvMigLabelOldDir'))}: ${escapeHtml(r.sourceDir || '-')}</div>
+          ${shortcutPathsHtml}
+          ${uniq}${statusNote}
+          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">
+            ${r.sourceExists ? `<button type="button" class="btn-soft web-mini-btn" data-rec-act="open-src" data-rec-id="${escapeHtml(r.opId)}">${escapeHtml(t('mvRecOpenSource'))}</button>` : ''}
+            ${actionButtons}
+            <button type="button" class="btn-soft web-mini-btn" data-rec-act="dismiss" data-rec-id="${escapeHtml(r.opId)}">${escapeHtml(t('mvRecDismiss'))}</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const toggleHtml = list.length > 3
+      ? `<button type="button" id="btnToggleAllRecoveries" class="btn-soft web-mini-btn" style="align-self:flex-start;">${escapeHtml(state.showAllRecoveries ? t('mvRecShowLessBtn') : t('mvRecShowAllBtn', { count: list.length }))}</button>`
+      : '';
+
+    banner.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <div style="font-weight:600;">${escapeHtml(tm('mvRecBannerTitle', { count: list.length }))}</div>
+      </div>
+      <div id="pendingRecoveryListWrap" style="${state.showAllRecoveries ? 'max-height:260px;overflow-y:auto;padding-right:2px;' : ''}display:flex;flex-direction:column;gap:4px;">
+        ${itemsHtml}
+      </div>
+      ${toggleHtml}
+    `;
+
+    banner.querySelector('#btnToggleAllRecoveries')?.addEventListener('click', () => {
+      state.showAllRecoveries = !state.showAllRecoveries;
+      renderPendingRecoveriesBanner();
+    });
+
+    banner.querySelectorAll('[data-rec-act]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const act = btn.dataset.recAct;
+        const opId = btn.dataset.recId;
+        const rec = state.pendingRecoveries.find(x => x.opId === opId);
+        if (!rec) return;
+        if (act === 'open-src' && rec.sourceDir) {
+          await api.revealFile(rec.sourceDir);
+        } else if (act === 'open-stg' && rec.stagingDir) {
+          await api.openFile(rec.stagingDir);
+        } else if (act === 'open-q' && rec.quarantineDir) {
+          await api.openFile(rec.quarantineDir);
+        } else if (act === 'retry' || act === 'restore-old') {
+          const mode = act === 'restore-old' ? 'restore-old' : 'commit-new';
+          const res = await api.retryPendingMoveRecovery(opId, mode);
+          if (res?.files) state.files = res.files;
+          if (res?.tags) state.tags = res.tags;
+          state.pendingRecoveries = Array.isArray(res?.recoveries) ? res.recoveries : [];
+          renderDrawer();
+          renderPendingRecoveriesBanner();
+          if (state.activeTagId) openTagArchiveBrowser(state.activeTagId, true);
+          if (res?.ok) {
+            showToast(mode === 'restore-old' ? t('mvRecRestoreOldOk') : t('mvRecRetryOk'));
+          } else {
+            showToast(tRecErr(res?.errorCode));
+          }
+        } else if (act === 'dismiss') {
+          const res = await api.dismissPendingMoveRecovery(opId);
+          state.pendingRecoveries = Array.isArray(res?.recoveries) ? res.recoveries : [];
+          renderPendingRecoveriesBanner();
+        }
+      });
+    });
+    scheduleSyncHitRects();
+  }
+
+  function openPublicDesktopCleanupConfirmModal(pendingItems, totalMovedCount) {
+    document.getElementById('pubCleanupConfirmModal')?.remove();
+    const items = Array.isArray(pendingItems) ? pendingItems : [];
+    if (!items.length) return;
+    state.modalOpen = 'public-cleanup';
+    const backdrop = document.createElement('div');
+    backdrop.id = 'pubCleanupConfirmModal';
+    backdrop.className = 'modal-backdrop';
+    const listHtml = items.slice(0, 12).map(it => `<div style="padding:3px 0;font-size:12px;opacity:0.9;word-break:break-all;">• ${escapeHtml(it.name || baseNameOfPath(it.fullPath))}</div>`).join('');
+    backdrop.innerHTML = `
+      <div class="modal-card" style="max-width:440px;">
+        <div class="modal-head">
+          <div class="modal-title">${escapeHtml(t('mvPubConfirmTitle'))}</div>
+          <button type="button" id="btnPubCleanClose" class="icon-btn">✕</button>
+        </div>
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="font-size:12.5px;line-height:1.5;">${escapeHtml(tm('mvPubConfirmMsg', { count: items.length }))}</div>
+          <div style="max-height:160px;overflow:auto;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);">${listHtml}</div>
+        </div>
+        <div class="modal-foot">
+          <span></span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="btnPubCleanKeep" class="btn-soft">${escapeHtml(t('mvPubConfirmBtnKeep'))}</button>
+            <button type="button" id="btnPubCleanRemove" class="btn-hi">${escapeHtml(t('mvPubConfirmBtnRemove'))}</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const close = () => {
+      backdrop.remove();
+      if (state.modalOpen === 'public-cleanup') state.modalOpen = null;
+      scheduleSyncHitRects();
+    };
+    document.body.appendChild(backdrop);
+    scheduleSyncHitRects();
+
+    backdrop.querySelector('#btnPubCleanClose').addEventListener('click', () => {
+      close();
+      showToast(tm('mvPubUacCanceled', { count: totalMovedCount, remain: items.length }));
+    });
+    backdrop.querySelector('#btnPubCleanKeep').addEventListener('click', () => {
+      close();
+      showToast(tm('mvPubUacCanceled', { count: totalMovedCount, remain: items.length }));
+    });
+    backdrop.querySelector('#btnPubCleanRemove').addEventListener('click', async () => {
+      close();
+      const res = await api.confirmPublicDesktopCleanup(items);
+      if (res?.files) state.files = res.files;
+      if (res?.tags) state.tags = res.tags;
+      renderDrawer();
+      const removedCount = Number(res?.removedCount) || 0;
+      const missingCount = Array.isArray(res?.missingPaths) ? res.missingPaths.length : 0;
+      const skippedAll = Array.isArray(res?.skippedChanged) ? res.skippedChanged : [];
+      const reparseCount = skippedAll.filter(x => x && x.reason === 'reparse-point-skipped').length;
+      const changedCount = skippedAll.length - reparseCount;
+      const failedCount = Array.isArray(res?.failedPaths) ? res.failedPaths.length : 0;
+      const canceled = !!res?.canceled;
+      if (reparseCount > 0 && removedCount === 0 && missingCount === 0 && changedCount === 0 && failedCount === 0 && !canceled) {
+        showToast(t('mvPubSkippedReparse', { count: reparseCount }));
+      } else {
+        const baseMsg = tPubResult({
+          organizedCount: totalMovedCount,
+          removedCount,
+          missingCount,
+          changedCount,
+          failedCount,
+          canceled,
+        });
+        if (reparseCount > 0) {
+          const lang = getLang();
+          const sep = (lang === 'zh-CN' || lang === 'zh-TW' || lang === 'ja') ? '；' : '; ';
+          showToast(`${baseMsg}${sep}${t('mvPubSkippedReparse', { count: reparseCount })}`);
+        } else {
+          showToast(baseMsg);
+        }
+      }
+    });
+  }
+
   api.onFilesChanged(() => {
     refreshFiles();
+    refreshPendingMoveRecoveries();
   });
 
   api.onSettingsUpdated(nextSettings => {
@@ -5091,6 +5447,12 @@
     }
   });
 
+  api.onWebsitesUpdated?.(nextWebState => {
+    if (webUI && nextWebState) {
+      webUI.applyStoreState(nextWebState);
+    }
+  });
+
   api.onSearchStatus(st => {
     if (!st) return;
     const prevCount = state.globalSearchStatus?.totalCount || 0;
@@ -5122,11 +5484,13 @@
     state.files = data.files || [];
     state.linkedFolders = data.linkedFolders || [];
     state.calendarTodos = data.calendarTodos || {};
+    state.websites = data.websites || { folders: [], items: [], totalCount: 0 };
     try { state.globalSearchStatus = await api.getSearchStatus(); } catch {}
     state.open = !!data.open;
     document.body.classList.toggle('overlay-open', state.open);
     applyLanguageUI();
     renderDrawer();
+    refreshPendingMoveRecoveries();
     setTimeout(scheduleSyncHitRects, 80);
     setTimeout(scheduleSyncHitRects, 320);
   }

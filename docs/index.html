@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tuck In（进来）— 免费开源 Windows 桌面边缘悬浮收纳、全盘秒搜与万年历工具</title>
-  <meta name="description" content="Tuck In（进来）是一款免费开源的 Windows 10/11 桌面整理与文件收纳工具。平时静默驻留屏幕边缘与系统托盘，滑出即用，支持全盘毫秒级秒搜、离线文档与音视频快速预览、自定义后缀自动收纳、本地文件夹映射与万年历定时提醒。" />
-  <meta name="keywords" content="Tuck In, 进来, Windows 桌面整理, 桌面收纳软件, 桌面文件管理, 桌面悬浮工具, 全盘秒搜, 离线文档预览, 万年历提醒, 免费开源软件, Windows desktop organizer, edge file manager, quick look windows" />
+  <title>Tuck In（进来）— Free Open-Source Windows Desktop Organizer | 免费开源桌面边缘悬浮收纳、全盘秒搜与离线预览工具</title>
+  <meta name="description" content="Tuck In is a free, open-source, 100% local Windows 10/11 edge-docked desktop file organizer, millisecond full-disk searcher, offline PSD/AI/PDF/Office Quick Look viewer, visual website bookmark hub, and calendar reminder tool. 免费开源纯本地 Windows 桌面收纳、全盘秒搜、离线预览、网站收藏与万年历提醒工具。" />
+  <meta name="keywords" content="Tuck In, 进来, Windows desktop organizer, edge file manager, full-disk file search, offline quick look windows, PSD preview windows, website bookmarks manager, Windows 桌面整理, 桌面收纳软件, 全盘秒搜, 离线文档预览, 网站收藏, 万年历提醒, 免费开源软件" />
   <meta name="author" content="Rain0916" />
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://rain0916.github.io/tuck-in/" />
@@ -14,16 +14,17 @@
   <!-- OpenGraph / Social Share Card -->
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://rain0916.github.io/tuck-in/" />
-  <meta property="og:title" content="Tuck In（进来）— 把桌面还给壁纸，文件一滑即来" />
-  <meta property="og:description" content="免费开源 Windows 桌面边缘悬浮文件收纳、全盘毫秒级秒搜、离线全格式快速预览与万年历提醒工具。" />
-  <meta property="og:image" content="https://rain0916.github.io/tuck-in/screenshots/01-main-organizer.png" />
-  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:title" content="Tuck In — Your Desktop, Effortlessly Clean | 把桌面还给壁纸，文件一滑即来" />
+  <meta property="og:description" content="Free & open-source Windows edge-docked file organizer, millisecond full-disk search, offline PSD/AI/PDF/Office Quick Look, visual website bookmarks, and calendar reminders." />
+  <meta property="og:image" content="https://rain0916.github.io/tuck-in/store-screenshots/01-edge-organizer.png" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="zh_CN" />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Tuck In — Free Open-Source Windows Desktop File Organizer" />
-  <meta name="twitter:description" content="Edge-docked desktop file organizer, millisecond full-disk search, offline Quick Look preview, and calendar reminders for Windows." />
-  <meta name="twitter:image" content="https://rain0916.github.io/tuck-in/screenshots/01-main-organizer.png" />
+  <meta name="twitter:description" content="Edge-docked desktop file organizer, millisecond full-disk search, offline Quick Look (PSD/AI/PDF/Office/4K), visual website bookmarks, and calendar reminders for Windows." />
+  <meta name="twitter:image" content="https://rain0916.github.io/tuck-in/store-screenshots/01-edge-organizer.png" />
 
   <!-- Schema.org Structured Data for Google & Bing -->
   <script type="application/ld+json">
@@ -34,12 +35,18 @@
     "alternateName": "Tuck In",
     "applicationCategory": "UtilitiesApplication",
     "operatingSystem": "Windows 10, Windows 11",
-    "softwareVersion": "1.10",
+    "softwareVersion": "1.11",
     "license": "https://github.com/Rain0916/tuck-in/blob/main/LICENSE",
     "url": "https://rain0916.github.io/tuck-in/",
     "downloadUrl": "https://github.com/Rain0916/tuck-in/releases/latest",
-    "screenshot": "https://rain0916.github.io/tuck-in/screenshots/01-main-organizer.png",
-    "description": "Free and open-source Windows edge-docked desktop file organizer with millisecond full-disk search, offline document & media preview, custom extension auto-organization, and calendar reminders.",
+    "screenshot": [
+      "https://rain0916.github.io/tuck-in/store-screenshots/01-edge-organizer.png",
+      "https://rain0916.github.io/tuck-in/store-screenshots/02-instant-search.png",
+      "https://rain0916.github.io/tuck-in/store-screenshots/03-offline-quicklook.png",
+      "https://rain0916.github.io/tuck-in/store-screenshots/04-website-bookmarks.png",
+      "https://rain0916.github.io/tuck-in/store-screenshots/05-calendar-privacy.png"
+    ],
+    "description": "Free and open-source Windows edge-docked desktop file organizer with millisecond full-disk search, smart RAM sleep, offline PSD/AI/PDF/Office/4K Quick Look preview, visual website bookmarks, and calendar reminders.",
     "author": {
       "@type": "Person",
       "name": "Rain0916",
@@ -48,37 +55,38 @@
     "offers": {
       "@type": "Offer",
       "price": "0",
-      "priceCurrency": "CNY"
+      "priceCurrency": "USD"
     }
   }
   </script>
 
   <style>
     :root {
-      --bg: #0c0d10;
-      --surface: #15161a;
-      --surface-2: #1c1d22;
+      --bg: #08090d;
+      --surface: #12141b;
+      --surface-2: #191c25;
       --border: rgba(255, 255, 255, 0.1);
-      --border-hi: rgba(255, 255, 255, 0.2);
+      --border-hi: rgba(255, 255, 255, 0.22);
       --text: #f3f4f6;
       --muted: #9ca3af;
       --dim: #6b7280;
+      --accent: #38bdf8;
       --star: #facc15;
       --afdian: #a78bfa;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html { scroll-behavior: smooth; }
     body {
-      background: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(255, 255, 255, 0.06), transparent 65%), var(--bg);
+      background: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(56, 189, 248, 0.1), transparent 65%), var(--bg);
       color: var(--text);
-      font-family: "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       line-height: 1.65;
       -webkit-font-smoothing: antialiased;
     }
     a { color: inherit; text-decoration: none; }
     .container {
       width: 100%;
-      max-width: 1080px;
+      max-width: 1120px;
       margin: 0 auto;
       padding: 0 24px;
     }
@@ -88,9 +96,9 @@
       position: sticky;
       top: 0;
       z-index: 50;
-      background: rgba(12, 13, 16, 0.82);
+      background: rgba(8, 9, 13, 0.84);
       backdrop-filter: blur(16px);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     }
     .nav {
       height: 62px;
@@ -103,9 +111,9 @@
       display: inline-flex;
       align-items: center;
       gap: 10px;
-      font-weight: 600;
+      font-weight: 700;
       font-size: 16px;
-      letter-spacing: 0.2px;
+      letter-spacing: -0.01em;
     }
     .brand img {
       width: 28px;
@@ -115,6 +123,7 @@
     }
     .brand-ver {
       font-size: 11px;
+      font-weight: 600;
       color: var(--muted);
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid var(--border);
@@ -134,29 +143,42 @@
       transition: color 0.15s, background 0.15s;
     }
     .nav-link:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
-    .lang-btn {
-      height: 30px;
-      padding: 0 10px;
-      border-radius: 8px;
+    .lang-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 9px;
       border: 1px solid var(--border);
       background: rgba(255, 255, 255, 0.04);
-      color: var(--text);
-      font-size: 12px;
-      cursor: pointer;
-      transition: background 0.15s, border-color 0.15s;
     }
-    .lang-btn:hover { background: rgba(255, 255, 255, 0.1); border-color: var(--border-hi); }
+    .lang-opt {
+      height: 26px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .lang-opt.active {
+      background: rgba(255, 255, 255, 0.14);
+      color: #fff;
+    }
+    .lang-opt:hover:not(.active) { color: #e5e7eb; }
 
     /* Hero */
     .hero {
-      padding: 72px 0 44px;
+      padding: 68px 0 38px;
       text-align: center;
     }
     .hero-pill {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 5px 13px;
+      padding: 5px 14px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.05);
       border: 1px solid var(--border);
@@ -172,17 +194,17 @@
       box-shadow: 0 0 8px rgba(34, 197, 94, 0.65);
     }
     h1 {
-      font-size: clamp(32px, 5vw, 52px);
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      line-height: 1.18;
+      font-size: clamp(32px, 5vw, 54px);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
       margin-bottom: 16px;
       background: linear-gradient(180deg, #ffffff 0%, #c8cbd2 100%);
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
     }
     .hero-sub {
-      max-width: 680px;
+      max-width: 720px;
       margin: 0 auto 28px;
       font-size: 16px;
       color: var(--muted);
@@ -215,6 +237,12 @@
       color: #111113;
     }
     .btn-primary:hover { background: #ffffff; }
+    .btn-secondary {
+      background: rgba(56, 189, 248, 0.12);
+      border-color: rgba(56, 189, 248, 0.36);
+      color: #bae6fd;
+    }
+    .btn-secondary:hover { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.6); }
     .btn-star {
       background: rgba(250, 204, 21, 0.14);
       border-color: rgba(250, 204, 21, 0.42);
@@ -232,67 +260,65 @@
       color: var(--dim);
     }
 
-    /* Interactive Screenshot Showcase */
+    /* Interactive 16:9 5-Poster Showcase */
     .showcase {
-      margin: 28px 0 68px;
+      margin: 24px 0 72px;
     }
     .shot-tabs {
       display: flex;
       justify-content: center;
       gap: 8px;
       flex-wrap: wrap;
-      margin-bottom: 16px;
+      margin-bottom: 18px;
     }
     .shot-tab {
-      height: 34px;
-      padding: 0 14px;
-      border-radius: 8px;
+      height: 36px;
+      padding: 0 15px;
+      border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--muted);
       font-size: 13px;
+      font-weight: 500;
       cursor: pointer;
       transition: all 0.15s ease;
     }
     .shot-tab:hover { color: #fff; border-color: var(--border-hi); }
     .shot-tab.active {
-      background: rgba(255, 255, 255, 0.12);
-      border-color: rgba(255, 255, 255, 0.28);
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.5);
       color: #fff;
-      font-weight: 500;
+      font-weight: 600;
     }
     .shot-frame {
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 12px;
-      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.62);
-      display: flex;
-      justify-content: center;
-      align-items: center;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 18px;
+      padding: 10px;
+      box-shadow: 0 32px 84px rgba(0, 0, 0, 0.72), 0 0 60px rgba(56, 189, 248, 0.08);
       overflow: hidden;
     }
     .shot-frame img {
-      max-width: 100%;
-      max-height: 680px;
-      width: auto;
-      height: auto;
-      border-radius: 10px;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      border-radius: 12px;
       display: block;
     }
 
     /* Features Grid */
     .section-head {
       text-align: center;
-      margin-bottom: 32px;
+      margin-bottom: 34px;
     }
     .section-head h2 {
-      font-size: 26px;
-      font-weight: 600;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
       margin-bottom: 8px;
     }
     .section-head p {
-      font-size: 14.5px;
+      font-size: 15px;
       color: var(--muted);
     }
     .grid {
@@ -312,19 +338,19 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 20px;
+      padding: 22px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 9px;
       transition: border-color 0.15s ease, transform 0.15s ease;
     }
     .card:hover { border-color: var(--border-hi); transform: translateY(-2px); }
     .card-icon {
-      width: 34px;
-      height: 34px;
+      width: 36px;
+      height: 36px;
       border-radius: 9px;
       background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      border: 1px solid var(--border);
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -332,14 +358,14 @@
       margin-bottom: 4px;
     }
     .card h3 {
-      font-size: 15.5px;
+      font-size: 16px;
       font-weight: 600;
       color: #f9fafb;
     }
     .card p {
-      font-size: 13.5px;
+      font-size: 13.8px;
       color: var(--muted);
-      line-height: 1.6;
+      line-height: 1.62;
     }
 
     /* Star & Support Banner */
@@ -356,15 +382,15 @@
       margin-bottom: 10px;
     }
     .star-banner p {
-      max-width: 620px;
+      max-width: 640px;
       margin: 0 auto 22px;
       color: var(--muted);
       font-size: 14.5px;
     }
 
     footer {
-      border-top: 1px solid rgba(255, 255, 255, 0.07);
-      padding: 28px 0 40px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 28px 0 42px;
       text-align: center;
       font-size: 12.5px;
       color: var(--dim);
@@ -379,14 +405,17 @@
       <a href="#top" class="brand">
         <img src="./app-icon.png" alt="Tuck In Logo" />
         <span>Tuck In</span>
-        <span class="brand-ver">v1.10</span>
+        <span class="brand-ver">v1.11</span>
       </a>
       <div class="nav-right">
-        <a href="#preview" class="nav-link hide-sm" data-i18n="navPreview">界面预览</a>
+        <a href="#preview" class="nav-link hide-sm" data-i18n="navPreview">功能预览</a>
         <a href="#features" class="nav-link hide-sm" data-i18n="navFeatures">核心特性</a>
         <a href="https://github.com/Rain0916/tuck-in" target="_blank" rel="noopener" class="nav-link">GitHub</a>
         <a href="https://ifdian.net/a/tuckin" target="_blank" rel="noopener" class="nav-link" data-i18n="navAfdian">爱发电</a>
-        <button id="btnLangToggle" type="button" class="lang-btn">EN</button>
+        <div class="lang-switch" role="group" aria-label="Language Switcher">
+          <button id="btnLangZh" type="button" class="lang-opt active">中文</button>
+          <button id="btnLangEn" type="button" class="lang-opt">EN</button>
+        </div>
       </div>
     </div>
   </header>
@@ -395,20 +424,20 @@
     <section class="hero">
       <div class="hero-pill">
         <span class="hero-pill-dot"></span>
-        <span data-i18n="heroPill">免费开源 · MIT 协议 · Windows 10 / 11 专享</span>
+        <span data-i18n="heroPill">免费开源 · MIT 协议 · Windows 10 / 11 纯本地运行</span>
       </div>
-      <h1 data-i18n="heroTitle">把桌面还给壁纸，文件一滑即来</h1>
+      <h1 data-i18n="heroTitle">把桌面还给壁纸，文件与网站一滑即来</h1>
       <p class="hero-sub" data-i18n="heroSub">
-        Tuck In（进来）是一款轻量级 Windows 桌面边缘悬浮文件收纳、全盘毫秒级秒搜、离线文档预览与万年历提醒工具。平时安静藏在屏幕边缘，滑出即用，移开即收。
+        Tuck In（进来）是一款轻量级免费开源 Windows 桌面边缘悬浮收纳、全盘毫秒级秒搜、离线设计稿/文档快速预览、视觉化网站收藏与万年历提醒工具。平时安静藏在屏幕边缘，滑出即用，移开即收。
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="https://apps.microsoft.com/detail/9p6m1crp6sc8" target="_blank" rel="noopener">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="1.5" y="1.5" width="5.8" height="5.8" rx="0.8"/><rect x="8.7" y="1.5" width="5.8" height="5.8" rx="0.8"/><rect x="1.5" y="8.7" width="5.8" height="5.8" rx="0.8"/><rect x="8.7" y="8.7" width="5.8" height="5.8" rx="0.8"/></svg>
           <span data-i18n="ctaStore">Microsoft Store 官方下载</span>
         </a>
-        <a class="btn btn-star" href="https://github.com/Rain0916/tuck-in/releases/latest" target="_blank" rel="noopener">
+        <a class="btn btn-secondary" href="https://github.com/Rain0916/tuck-in/releases/latest" target="_blank" rel="noopener">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.8M4.8 7.5 8 10.7l3.2-3.2M2.5 13h11"/></svg>
-          <span data-i18n="ctaDownload">GitHub 安装包 / 便携版 (v1.10)</span>
+          <span data-i18n="ctaDownload">GitHub 安装包 / 便携版 (v1.11)</span>
         </a>
         <a class="btn btn-star" href="https://github.com/Rain0916/tuck-in" target="_blank" rel="noopener">
           <span>⭐</span>
@@ -420,67 +449,69 @@
           <span data-i18n="ctaAfdian">爱发电支持作者</span>
         </a>
       </div>
-      <div class="hero-note" data-i18n="heroNote">零广告 · 零隐私收集 · 完全本地运行 · 覆盖升级不丢配置与文件</div>
+      <div class="hero-note" data-i18n="heroNote">零广告 · 零账号 · 零隐私收集 · 100% 本地运行 · 支持 7 国语言</div>
     </section>
 
     <section id="preview" class="showcase">
       <div class="shot-tabs" role="tablist">
-        <button type="button" class="shot-tab active" data-shot="./screenshots/01-main-organizer.png" data-i18n="tab1">边缘收纳与离线封面预览</button>
-        <button type="button" class="shot-tab" data-shot="./screenshots/02-calendar-todo.png" data-i18n="tab2">万年历与每日待办提醒</button>
-        <button type="button" class="shot-tab" data-shot="./screenshots/03-settings-panel.png" data-i18n="tab3">极简偏好设置与后缀规则</button>
+        <button type="button" class="shot-tab active" data-shot="./store-screenshots/01-edge-organizer.png" data-i18n="tab1">01 边缘悬浮收纳</button>
+        <button type="button" class="shot-tab" data-shot="./store-screenshots/02-instant-search.png" data-i18n="tab2">02 全盘毫秒秒搜</button>
+        <button type="button" class="shot-tab" data-shot="./store-screenshots/03-offline-quicklook.png" data-i18n="tab3">03 离线全格式预览</button>
+        <button type="button" class="shot-tab" data-shot="./store-screenshots/04-website-bookmarks.png" data-i18n="tab4">04 视觉网站收藏夹</button>
+        <button type="button" class="shot-tab" data-shot="./store-screenshots/05-calendar-privacy.png" data-i18n="tab5">05 万年历与本地隐私</button>
       </div>
       <div class="shot-frame">
-        <img id="previewImg" src="./screenshots/01-main-organizer.png" alt="Tuck In Windows 桌面边缘悬浮收纳界面预览" />
+        <img id="previewImg" src="./store-screenshots/01-edge-organizer.png" alt="Tuck In — Windows Edge-Docked Desktop Organizer, Full-Disk Search, Offline Quick Look & Website Bookmarks" />
       </div>
     </section>
 
     <section id="features">
       <div class="section-head">
         <h2 data-i18n="featTitle">为清爽桌面而生的每一处细节</h2>
-        <p data-i18n="featSub">不打扰工作流，也不牺牲找文件与发文件的效率</p>
+        <p data-i18n="featSub">工作时毫不打扰，找文件、看稿件、开网站、看日程全都一滑即达</p>
       </div>
       <div class="grid">
         <article class="card">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="2"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>
           </div>
-          <h3 data-i18n="f1Title">三向边缘静默唤出 & 防误触</h3>
-          <p data-i18n="f1Desc">静默驻留托盘，支持边缘停靠弹出与 Alt+Space 全局快捷键；提供「仅提示条 / 仅中间段 / 整条边缘」与全屏防误触规则。</p>
+          <h3 data-i18n="f1Title">三向边缘唤出 & 可拖动触发条</h3>
+          <p data-i18n="f1Desc">静默驻留托盘，支持左/右/顶边缘停靠、自由拖动边缘触发提示条、Alt+Space 全局快捷键与全屏防误触；一键收纳桌面并支持一键还原原位置。</p>
         </article>
         <article class="card">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7.2" cy="7.2" r="4.5"/><line x1="10.6" y1="10.6" x2="14" y2="14"/></svg>
           </div>
-          <h3 data-i18n="f2Title">全盘毫秒级秒搜</h3>
-          <p data-i18n="f2Desc">后台独立线程全盘建索引并缓存，支持空格分词、盘符过滤、类型筛选、回车打开、空格预览以及直接拖出原文件到其他软件。</p>
-        </article>
-        <article class="card">
-          <div class="card-icon">
-            <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.1A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"/></svg>
-          </div>
-          <h3 data-i18n="f3Title">自定义后缀收纳 & 本地直连映射</h3>
-          <p data-i18n="f3Desc">一键整理桌面文件与快捷方式，支持任意 .xxx 多后缀自动归类、应用合并分组，也可零拷贝映射常用本地文件夹。</p>
+          <h3 data-i18n="f2Title">全盘毫秒级秒搜 & 按需省内存</h3>
+          <p data-i18n="f2Desc">后台独立线程本地建索引，支持空格分词、盘符与类型过滤、实时变更监听与直接拖出到任意软件；收起闲置自动释放内存，点击搜索框 0.28s 瞬时加载。</p>
         </article>
         <article class="card">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1.6 8s2.4-4 6.4-4 6.4 4 6.4 4-2.4 4-6.4 4-6.4-4-6.4-4Z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </div>
-          <h3 data-i18n="f4Title">离线全格式快速预览（Space）</h3>
-          <p data-i18n="f4Desc">内置离线 PDF（含中文）、文档、表格、演示文稿、图片与音视频悬停/内嵌播放，无需打开笨重软件，按空格键立刻看。</p>
+          <h3 data-i18n="f3Title">空格键离线全格式快速预览</h3>
+          <p data-i18n="f3Desc">内置离线渲染引擎，支持 4K PSD/PSB、AI 多画板矢量图、完整中文 PDF、Word/Excel/PowerPoint 文档与 4K 音视频悬停内嵌播放，无需外部软件。</p>
+        </article>
+        <article class="card">
+          <div class="card-icon">
+            <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.6"/><path d="M2.4 8h11.2M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4Z"/></svg>
+          </div>
+          <h3 data-i18n="f4Title">视觉化网站收藏夹（2×2 封面）</h3>
+          <p data-i18n="f4Desc">粘贴或直接拖入浏览器网址，自动抓取站点标题与高清图标并本地缓存，按分类文件夹展示 2×2 九宫格图标封面，一键直达完整目标页面。</p>
         </article>
         <article class="card">
           <div class="card-icon">
             <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.2" y="3" width="11.6" height="10.8" rx="1.8"/><line x1="2.2" y1="6.4" x2="13.8" y2="6.4"/><line x1="5.4" y1="1.8" x2="5.4" y2="4.2"/><line x1="10.6" y1="1.8" x2="10.6" y2="4.2"/></svg>
           </div>
           <h3 data-i18n="f5Title">万年历 & 右下角悬浮定时提醒</h3>
-          <p data-i18n="f5Desc">可在设置自由开关；支持农历与节日、每日待办画勾打卡，到点弹出轻柔提示音与深灰磨砂提醒卡片（支持已完成 / 推迟 10 分钟）。</p>
+          <p data-i18n="f5Desc">可在设置自由开关；支持农历节日、每日待办打卡，到点弹出轻柔提示音与深灰磨砂桌面提醒卡片（支持已完成 / 推迟 10 分钟 / 查看日历）。</p>
         </article>
         <article class="card">
           <div class="card-icon">
-            <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+            <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.1A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"/></svg>
           </div>
-          <h3 data-i18n="f6Title">独立标签视图 & 7 国语言换机迁移</h3>
-          <p data-i18n="f6Desc">每个标签独立记忆大窗/小窗/列表模式，支持空白处框选批量移动、7 国语言实时切换与配置文件一键备份迁移。</p>
+          <h3 data-i18n="f6Title">零拷贝文件夹映射 & 7 国语言</h3>
+          <p data-i18n="f6Desc">将任意本地目录直连到侧边栏无需复制文件；支持自定义后缀自动归类、应用分组、7 国语言实时切换与换机配置一键备份导入。</p>
         </article>
       </div>
     </section>
@@ -488,7 +519,7 @@
     <section class="star-banner">
       <h2 data-i18n="bannerTitle">⭐ 觉得好用？请一定要去 GitHub 点一颗星星！</h2>
       <p data-i18n="bannerSub">
-        开源独立小工具没有商业推广，你的每一颗 Star（星星）都能让更多需要清爽桌面的朋友发现 Tuck In，也是作者持续免费打磨的最大动力。
+        开源独立工具没有商业推广，你的每一颗 Star（星星）都能让更多需要清爽桌面的朋友发现 Tuck In，也是作者持续免费打磨的最大动力。
       </p>
       <div class="cta-row" style="margin-bottom:0;">
         <a class="btn btn-star" href="https://github.com/Rain0916/tuck-in" target="_blank" rel="noopener" data-i18n="bannerStarBtn">⭐ 前往 GitHub 点亮 Star</a>
@@ -499,12 +530,13 @@
 
   <footer>
     <div class="container">
-      <div>Tuck In（进来） · MIT Open Source License · Built by Rain0916</div>
+      <div data-i18n="footerCopy">Tuck In（进来） · MIT Open Source License · Built by Rain0916</div>
       <div style="margin-top:8px;">
         <a href="https://github.com/Rain0916/tuck-in" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/Rain0916/tuck-in/releases/latest" target="_blank" rel="noopener">Releases</a>
-        <a href="https://ifdian.net/a/tuckin" target="_blank" rel="noopener">爱发电</a>
-        <a href="./privacy.html">隐私政策</a>
+        <a href="https://apps.microsoft.com/detail/9p6m1crp6sc8" target="_blank" rel="noopener">Microsoft Store</a>
+        <a href="https://ifdian.net/a/tuckin" target="_blank" rel="noopener" data-i18n="footerAfdian">爱发电</a>
+        <a href="./privacy.html" data-i18n="footerPrivacy">隐私政策 / Privacy</a>
       </div>
     </div>
   </footer>
@@ -530,54 +562,79 @@
         })
         .catch(() => {});
 
-      // Clean bilingual ZH / EN toggle
       const EN = {
-        navPreview: 'Preview',
+        _title: 'Tuck In — Free Open-Source Windows Desktop Organizer, Full-Disk Search & Quick Look',
+        navPreview: 'Showcase',
         navFeatures: 'Features',
         navAfdian: 'Support',
-        heroPill: 'Free & Open Source · MIT License · Windows 10 / 11',
-        heroTitle: 'Reclaim Your Desktop. Slide to Access Your Files.',
-        heroSub: 'Tuck In is a lightweight, open-source Windows edge-docked file organizer, millisecond full-disk file searcher, offline Quick Look viewer, and calendar reminder tool.',
+        heroPill: 'Free & Open Source · MIT License · 100% Local on Windows 10 / 11',
+        heroTitle: 'Your Desktop, Effortlessly Clean.',
+        heroSub: 'Tuck In is a free, open-source Windows edge-docked file organizer, millisecond full-disk searcher, offline PSD/AI/PDF/Office Quick Look viewer, visual website bookmark hub, and calendar reminder utility.',
         ctaStore: 'Get it from Microsoft Store',
-        ctaDownload: 'GitHub Installer / Portable (v1.10)',
+        ctaDownload: 'GitHub Installer / Portable (v1.11)',
         ctaStar: 'Star on GitHub',
         ctaAfdian: 'Support on Afdian',
-        heroNote: 'Zero Ads · 100% Local & Private · Safe Overwrite Upgrades',
-        tab1: 'Edge Organizer & Offline Covers',
-        tab2: 'Calendar & Floating Reminders',
-        tab3: 'Clean Settings & Custom Rules',
+        heroNote: 'Zero Ads · Zero Accounts · Zero Telemetry · 100% Local · 7 Languages',
+        tab1: '01 Edge Organizer',
+        tab2: '02 Full-Disk Search',
+        tab3: '03 Offline Quick Look',
+        tab4: '04 Website Bookmarks',
+        tab5: '05 Calendar & Privacy',
         featTitle: 'Thoughtful Details for a Calm Desktop',
-        featSub: 'Stay out of your way when working, respond instantly when you need a file.',
-        f1Title: 'Silent Edge Dock & Anti-Misclick',
-        f1Desc: 'Rests silently in the tray with left/right/top edge docking, Hint-Strip-Only trigger mode, Alt+Space hotkey, and fullscreen guards.',
-        f2Title: 'Millisecond Full-Disk Search',
-        f2Desc: 'Multi-threaded background disk indexer with space-separated keywords, drive filters, type pills, Quick Look, and native drag-out.',
-        f3Title: 'Custom Suffix Rules & Mapped Folders',
-        f3Desc: 'One-click desktop cleanup, custom .xxx auto-tagging, app grouping, and zero-copy live mapping of any local folder.',
-        f4Title: 'Offline Quick Look Preview (Space)',
-        f4Desc: 'Press Space to preview PDF (with CJK), documents, spreadsheets, presentations, images, audio, and video offline.',
-        f5Title: 'Calendar & Subtle Desktop Reminders',
-        f5Desc: 'Toggleable calendar with daily checklist and floating frosted reminder cards with a soft chime (Done / Snooze 10m).',
-        f6Title: 'Per-Tag Views & 7 Languages',
-        f6Desc: 'Independent Large / Small / List views per tag, marquee multi-select, 7 languages, and one-click config backup & migration.',
+        featSub: 'Stays silently out of your way until you slide to organize files, preview artwork, launch sites, or check reminders.',
+        f1Title: 'Edge Dock & Draggable Trigger Strip',
+        f1Desc: 'Rests silently in the tray with Left/Right/Top edge docking, a freely draggable edge trigger strip, Alt+Space global hotkey, fullscreen anti-misclick guards, and one-click desktop restore.',
+        f2Title: 'Millisecond Search & Smart RAM Sleep',
+        f2Desc: 'Multi-threaded local disk indexer with multi-keyword queries, drive/type filters, live file watcher, and native drag-out. Unloads index while idle and wakes from disk in ~0.28s.',
+        f3Title: 'Offline Quick Look (Spacebar)',
+        f3Desc: 'Zero-dependency local viewer for 4K PSD/PSB artwork, multi-artboard AI vectors, full CJK PDF, Word, Excel, PowerPoint, and inline 4K audio/video hover playback.',
+        f4Title: 'Visual Website Bookmarks (2×2 Covers)',
+        f4Desc: 'Paste or drag any browser link to auto-fetch crisp titles and locally cached icons, organize into 2×2 mosaic folders, and launch exact deep links in one click.',
+        f5Title: 'Calendar & Floating Desktop Reminders',
+        f5Desc: 'Toggleable perpetual calendar with daily checklists, gentle chime alerts, and subtle dark frosted reminder toasts with Done, Snooze 10m, and Calendar actions.',
+        f6Title: 'Zero-Copy Mapped Folders & 7 Languages',
+        f6Desc: 'Link Downloads or project folders into your sidebar without copying files. Includes custom extension auto-sorting, app grouping, 7 languages, and one-click config backup.',
         bannerTitle: '⭐ Enjoying Tuck In? Please Star Us on GitHub!',
-        bannerSub: 'As an independent free open-source tool, every GitHub Star helps more Windows users discover Tuck In and keeps updates going.',
+        bannerSub: 'As an independent free open-source tool, every GitHub Star helps more Windows users discover Tuck In and fuels continued updates.',
         bannerStarBtn: '⭐ Star on GitHub',
         bannerAfdianBtn: '⚡ Support on Afdian',
+        footerCopy: 'Tuck In · MIT Open Source License · Built by Rain0916',
+        footerAfdian: 'Support',
+        footerPrivacy: 'Privacy Policy',
       };
-      const ZH = {};
+
+      const ZH = { _title: 'Tuck In（进来）— 免费开源 Windows 桌面边缘悬浮收纳、全盘秒搜、离线预览与网站收藏工具' };
       document.querySelectorAll('[data-i18n]').forEach(el => { ZH[el.dataset.i18n] = el.textContent; });
-      let cur = 'zh';
-      const langBtn = document.getElementById('btnLangToggle');
-      langBtn?.addEventListener('click', () => {
-        cur = cur === 'zh' ? 'en' : 'zh';
-        const dict = cur === 'en' ? EN : ZH;
+
+      const btnZh = document.getElementById('btnLangZh');
+      const btnEn = document.getElementById('btnLangEn');
+
+      function applyLang(lang, save) {
+        const useEn = lang === 'en';
+        const dict = useEn ? EN : ZH;
+        document.documentElement.lang = useEn ? 'en' : 'zh-CN';
+        document.title = dict._title;
         document.querySelectorAll('[data-i18n]').forEach(el => {
           const k = el.dataset.i18n;
           if (dict[k]) el.textContent = dict[k];
         });
-        langBtn.textContent = cur === 'en' ? '中文' : 'EN';
-      });
+        btnZh?.classList.toggle('active', !useEn);
+        btnEn?.classList.toggle('active', useEn);
+        if (save) {
+          try { localStorage.setItem('tuckin_site_lang', useEn ? 'en' : 'zh'); } catch {}
+        }
+      }
+
+      btnZh?.addEventListener('click', () => applyLang('zh', true));
+      btnEn?.addEventListener('click', () => applyLang('en', true));
+
+      let initLang = 'zh';
+      try {
+        const saved = localStorage.getItem('tuckin_site_lang');
+        if (saved === 'en' || saved === 'zh') initLang = saved;
+        else if (navigator.language && !/^zh/i.test(navigator.language)) initLang = 'en';
+      } catch {}
+      applyLang(initLang, false);
     })();
   </script>
 </body>

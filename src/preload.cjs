@@ -32,6 +32,26 @@ contextBridge.exposeInMainWorld('deskTag', {
     ipcRenderer.invoke('calendar:delete', { dateStr, todoId }),
   testCalendarReminder: () => ipcRenderer.invoke('calendar:test-reminder'),
 
+  listWebsites: () => ipcRenderer.invoke('websites:list'),
+  reloadWebsites: () => ipcRenderer.invoke('websites:reload'),
+  createWebsiteFolder: name => ipcRenderer.invoke('websites:create-folder', { name }),
+  renameWebsiteFolder: (folderId, name) => ipcRenderer.invoke('websites:rename-folder', { folderId, name }),
+  deleteWebsiteFolder: (folderId, migrateToFolderId = null, uncategorizedLabel = '未分类') =>
+    ipcRenderer.invoke('websites:delete-folder', { folderId, migrateToFolderId, uncategorizedLabel }),
+  reorderWebsiteFolders: orderedIds => ipcRenderer.invoke('websites:reorder-folders', { orderedIds }),
+  saveWebsiteItem: payload => ipcRenderer.invoke('websites:save-item', payload),
+  deleteWebsiteItem: itemId => ipcRenderer.invoke('websites:delete-item', { itemId }),
+  moveWebsiteItem: (itemId, targetFolderId, targetIndex = -1) =>
+    ipcRenderer.invoke('websites:move-item', { itemId, targetFolderId, targetIndex }),
+  reorderWebsiteItems: (folderId, orderedIds) =>
+    ipcRenderer.invoke('websites:reorder-items', { folderId, orderedIds }),
+  fetchWebsiteMeta: url => ipcRenderer.invoke('websites:fetch-meta', { url }),
+  pickWebsiteIcon: () => ipcRenderer.invoke('websites:pick-icon'),
+  openWebsite: itemId => ipcRenderer.invoke('websites:open', { itemId }),
+  copyWebsiteUrl: itemId => ipcRenderer.invoke('websites:copy-url', { itemId }),
+  getWebsiteIconUrl: iconKey =>
+    iconKey ? `desktag-media://vault/webicon?key=${encodeURIComponent(String(iconKey))}` : '',
+
   globalSearch: (query, filter = 'all', limit = 100) =>
     ipcRenderer.invoke('search:query', { query, filter, limit }),
   warmupSearchIndex: () => ipcRenderer.invoke('search:warmup'),
@@ -75,6 +95,10 @@ contextBridge.exposeInMainWorld('deskTag', {
 
   scanDesktop: () => ipcRenderer.invoke('desktop:scan'),
   organizeDesktop: payload => ipcRenderer.invoke('desktop:organize', payload),
+  confirmPublicDesktopCleanup: items => ipcRenderer.invoke('desktop:confirm-public-cleanup', { items }),
+  listPendingMoveRecoveries: () => ipcRenderer.invoke('files:list-pending-recoveries'),
+  retryPendingMoveRecovery: (opId, mode = 'commit-new') => ipcRenderer.invoke('files:retry-pending-recovery', { opId, mode }),
+  dismissPendingMoveRecovery: opId => ipcRenderer.invoke('files:dismiss-pending-recovery', { opId }),
 
   getThumbnail: (fullPath, mtimeMs, category) =>
     ipcRenderer.invoke('files:thumbnail', { fullPath, mtimeMs, category }),
@@ -164,6 +188,11 @@ contextBridge.exposeInMainWorld('deskTag', {
     const handler = (_ev, todos) => cb(todos);
     ipcRenderer.on('calendar:updated', handler);
     return () => ipcRenderer.removeListener('calendar:updated', handler);
+  },
+  onWebsitesUpdated: cb => {
+    const handler = (_ev, data) => cb(data);
+    ipcRenderer.on('websites:updated', handler);
+    return () => ipcRenderer.removeListener('websites:updated', handler);
   },
   onSearchStatus: cb => {
     const handler = (_ev, status) => cb(status);

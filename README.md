@@ -1,81 +1,59 @@
 # Tuck In（进来）
 
-[![Release](https://img.shields.io/github/v/release/Rain0916/tuck-in?label=Windows%20安装包&color=22c55e&style=flat-square)](https://github.com/Rain0916/tuck-in/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Rain0916/tuck-in/total?label=总下载量&color=3b82f6&style=flat-square)](https://github.com/Rain0916/tuck-in/releases)
-[![Stars](https://img.shields.io/github/stars/Rain0916/tuck-in?label=点亮%20Star&style=flat-square&color=eab308)](https://github.com/Rain0916/tuck-in/stargazers)
-[![License](https://img.shields.io/github/license/Rain0916/tuck-in?label=开源协议&color=64748b&style=flat-square)](./LICENSE)
+[![Release](https://img.shields.io/github/v/release/Rain0916/tuck-in?label=Release&color=22c55e&style=flat-square)](https://github.com/Rain0916/tuck-in/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Rain0916/tuck-in/total?label=Downloads&color=3b82f6&style=flat-square)](https://github.com/Rain0916/tuck-in/releases)
+[![Stars](https://img.shields.io/github/stars/Rain0916/tuck-in?label=Stars&style=flat-square&color=eab308)](https://github.com/Rain0916/tuck-in/stargazers)
+[![License](https://img.shields.io/github/license/Rain0916/tuck-in?label=License&color=64748b&style=flat-square)](./LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-262626?style=flat-square)](https://github.com/Rain0916/tuck-in/releases/latest)
 
-> 专为 **Windows 10 / 11** 打造的免费开源 **桌面边缘悬浮文件收纳、桌面整理、全盘秒搜、离线快速预览与万年历提醒工具**。  
-> 平时静默驻留右下角系统托盘，鼠标滑到屏幕边缘自动滑出，移开快速收回，还你一块干干净净的电脑桌面。  
-> 🌐 **官方介绍页**：[https://rain0916.github.io/tuck-in/](https://rain0916.github.io/tuck-in/)
+**🌐 [简体中文](#简体中文) · [English](#english) · [Official Website / 官方介绍页](https://rain0916.github.io/tuck-in/) · [Microsoft Store](https://apps.microsoft.com/detail/9p6m1crp6sc8)**
 
-> ⭐ **如果 Tuck In 帮到了你，请一定要点击页面右上角的 `Star` 给项目点一颗星星！**  
-> 开源独立软件没有商业推广，你的每一颗 **⭐ Star（星星）** 都能让更多需要的朋友看到它，也是我们持续免费更新的最大动力，万分感谢！
+![Tuck In — Your Desktop, Effortlessly Clean.](./docs/store-screenshots/01-edge-organizer.png)
 
-## 立即下载安装（Windows）
+---
 
-普通用户无需任何环境配置，任选以下一种方式即可使用：
+## 简体中文
 
-- 🪟 **Microsoft Store 微软商店（最推荐，国内直连免翻墙、官方签名零警告）**：  
+> 专为 **Windows 10 / 11** 打造的免费开源 **桌面边缘悬浮文件收纳、全盘毫秒级秒搜、离线全格式快速预览、视觉化网站收藏与万年历定时提醒工具**。  
+> 平时静默驻留屏幕边缘与系统托盘，滑出即用、移开即收，还你一块干干净净的电脑桌面。  
+> ⭐ **如果 Tuck In 帮到了你，请顺手点击页面右上角的 `Star` 点亮一颗星星**，让更多需要清爽桌面的朋友发现这款纯本地、免费开源工具！
+
+### 立即下载安装（Windows）
+
+- 🪟 **Microsoft Store 微软商店（最推荐，国内直连、官方签名零警告）**：  
   👉 **[前往 Microsoft Store 一键下载安装 Tuck In](https://apps.microsoft.com/detail/9p6m1crp6sc8)**
-- 👉 **GitHub 标准安装版**：前往 **[GitHub Releases 最新版本页](https://github.com/Rain0916/tuck-in/releases/latest)** 下载 `Tuck.In-Setup-1.10.0.exe` — 双击安装，支持自定义目录、创建桌面快捷方式与开机静默自启，覆盖升级不丢配置与文件。
-- 👉 **GitHub 绿色免安装便携版**：下载 `Tuck.In-Portable-1.10.0-win-x64.zip` — 浏览器不会拦截下载，解压后直接双击里面的 **`Tuck In.exe`** 即可使用。
-- 💡 **若浏览器下载 `.exe` 时提示「很少有人下载」**：因为开源软件未购买商业签名证书，把鼠标移到该下载条右侧点击 **`···`** → **「保留」** → **「显示详细信息」** → **「仍然保留」** 即可（或直接通过上面的 Microsoft Store / 绿色便携版 `.zip` 安装）。
+- 👉 **GitHub 标准安装版**：前往 **[GitHub Releases 最新版本页](https://github.com/Rain0916/tuck-in/releases/latest)** 下载 `Tuck.In-Setup-1.11.0.exe` — 支持自定义目录、开机静默自启，覆盖升级不丢配置与文件。
+- 👉 **GitHub 绿色免安装便携版**：下载 `Tuck.In-Portable-1.11.0-win-x64.zip` — 解压后直接双击 **`Tuck In.exe`** 即可运行。
+- 💡 **若浏览器下载 `.exe` 提示「很少有人下载」**：因开源项目未购买商业代码签名证书，在下载条点击 **`···`** → **「保留」** → **「显示详细信息」** → **「仍然保留」** 即可（或直接通过微软商店 / 绿色便携版安装）。
 
----
+### 5 大核心场景预览
 
-## 界面预览
+#### 1. 边缘悬浮桌面收纳 · 一滑即来
+- 支持左 / 右 / 顶三向边缘停靠、**可自由拖动的边缘触发提示条**与 `Alt + Space` 全局快捷键，内置全屏/最大化防误触保护。
+- 一键整理桌面文件与快捷方式（支持右键一键还原回原桌面位置），支持桌面新文件自动收纳与自定义 `.xxx` 多后缀规则。
 
-### 1. 边缘悬浮收纳箱 & 全格式离线封面预览
-![Tuck In Windows 桌面边缘悬浮收纳主界面与文件封面预览](./docs/screenshots/01-main-organizer.png)
+#### 2. 全盘毫秒级秒搜 · 按需索引超低内存
+![Tuck In — Instant Full-Disk Search](./docs/store-screenshots/02-instant-search.png)
+- 独立后台线程为本机固定磁盘建索引并落盘缓存，支持 **空格分词 / 盘符过滤 / 分类筛选 / 实时文件监听 / 上下键回车打开 / 直接拖出原文件到桌面或其他软件**。
+- **按需加载与闲置自动卸载**：收起闲置后自动释放内存索引，点击搜索框约 **0.28 秒**从硬盘瞬时加载，兼顾秒搜与轻量常驻。
 
-### 2. 内置万年历（含农历节日）与每日待办定时提醒
-![Tuck In 内置万年历与每日待办定时提醒面板](./docs/screenshots/02-calendar-todo.png)
+#### 3. 空格键离线快速预览（设计稿 / 办公文档 / 4K 音视频）
+![Tuck In — Offline Quick Look Preview](./docs/store-screenshots/03-offline-quicklook.png)
+- 按 **Space 空格键**直接本地预览，无需打开笨重软件：**4K `.psd` / `.psb` 设计稿、`.ai` 多画板矢量图**、离线 PDF（完整 CJK 中文字体）、`.docx` / `.doc`、`.xlsx` / `.xls` / `.csv`、`.pptx`、高清图片与 4K 音视频悬停内嵌播放。
+- 100% 本地离线渲染，任何设计稿与文档都不会离开你的电脑。
 
-### 3. 极简偏好设置（7 国语言 / 目录管理 / 触发规则 / 后缀收纳）
-![Tuck In 偏好设置与自定义收纳规则面板](./docs/screenshots/03-settings-panel.png)
+#### 4. 视觉化网站收藏夹（网页快捷入口）
+![Tuck In — Visual Website Bookmarks](./docs/store-screenshots/04-website-bookmarks.png)
+- 侧边栏一键进入 **网站** 视图，支持创建分类文件夹并自动生成 **2×2 网站图标九宫格封面**。
+- 粘贴或直接从浏览器拖入网址即可自动抓取网站标题与图标，图标仅请求站点根域名并解码缓存至本地，点击即可直达原始完整深链。
 
----
+#### 5. 万年历定时提醒 · 零拷贝文件夹映射 · 纯本地隐私
+![Tuck In — Calendar, Reminders & Privacy](./docs/store-screenshots/05-calendar-privacy.png)
+- **内置万年历 & 悬浮定时提醒**（可在设置自由开关）：支持农历节日、每日待办打卡，到点弹出磨砂提醒卡片与轻柔提示音（支持「已完成」「推迟 10 分钟」「查看日历」）。
+- **零拷贝映射本地文件夹**：将下载目录、素材库或项目目录直连到侧边栏，实时监听同步、直接预览拖发，取消映射绝不删除原文件。
+- **7 国语言 & 换机配置迁移**：支持简体中文、繁體中文、English、日本語、한국어、Deutsch、Español 实时切换，零广告、零账号、零遥测，支持配置文件一键导出/导入。
 
-## 核心特性
-
-- **三向边缘静默唤出 & 防误触**
-  - 开机/双击 `Tuck In.vbs` 无黑框静默驻留托盘，支持停靠弹出与 `Alt + Space` 全局快捷键。
-  - 内置三档触发规则，在常用软件窗口中随时划出拖发文件，看电影打游戏绝不误触。
-- **全盘毫秒级秒搜**
-  - 独立后台线程为本机固定磁盘建索引并落盘缓存，支持 **空格分词 / 盘符过滤 / 类型筛选 / 上下键回车打开 / 空格预览 / 直接拖出原文件到桌面或其他软件**。
-- **桌面收纳箱 & 桌面隐藏收纳模式**
-  - 一键整理桌面文件、快捷方式（支持右键一键还原回原位置）；支持「桌面新文件自动收纳」与自定义 `.xxx` 多后缀规则。
-- **本地文件夹零拷贝映射**
-  - 把电脑里任意常用目录（下载、素材库、项目目录等）直接映射到侧边栏，支持进入子目录、实时同步监听、预览与直接拖发，取消映射绝不删除原文件。
-- **离线全格式快速预览（Space 空格键）**
-  - 内置离线 PDF（含中文 CJK）、文档（`.docx` / `.doc`）、表格（`.xlsx` / `.xls` / `.csv`）、演示文稿（`.pptx`）、设计稿（`.psd` / `.psb` / `.ai` 矢量多画板）、视频/音频悬停与内嵌播放，不依赖外部软件。
-- **应用图标分组 & 框选批量操作**
-  - 自动提取软件高清图标，支持应用合并分组；支持空白处框选多个文件一块排序、跨标签移动或原生批量拖出到其他软件。
-- **内置万年历 & 桌面悬浮定时提醒**
-  - 可在设置中自由开关；支持农历与节日显示、每日待办打卡、到点右下角深灰磨砂提醒卡片 + 轻柔提示音（支持直接点「已完成」「推迟 10 分钟」「查看日历」）。
-- **7 国语言 & 换机配置迁移**
-  - 支持简体中文、繁體中文、English、日本語、한국어、Deutsch、Español 实时切换；支持一键导出/导入个人配置文件。
-
----
-
-## English Overview
-
-**Tuck In** is a free, open-source **Windows 10 / 11 desktop file organizer, instant full-disk file searcher, offline Quick Look viewer, and calendar reminder utility**.
-
-- **Edge-Docked Silent Drawer**: Lives quietly in the system tray and slides out smoothly from the left, right, or top screen edge (with fullscreen/maximized anti-misclick guards and `Alt + Space` global hotkey).
-- **Millisecond Full-Disk Search**: Multi-threaded local disk indexer with space-separated keywords, drive filtering, type pills, keyboard navigation, and direct drag-out to any app.
-- **One-Click Desktop Cleanup & Auto-Rules**: Organize desktop files and shortcuts by custom `.xxx` extension tags, link local folders with zero copying, and restore items anytime.
-- **Offline Quick Look Preview (`Space`)**: Preview PDF (with CJK fonts), `.docx`, `.xlsx`/`.xls`/`.csv`, `.pptx`, images, audio, and video locally without external apps.
-- **Perpetual Calendar & Floating Reminders**: Built-in daily checklist with subtle desktop toast cards, soft chime, Done/Snooze 10m actions, and 7 languages (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `de`, `es`).
-
-⭐ **Like Tuck In? Please give this repository a Star on GitHub** — it helps more Windows users discover this free open-source tool!  
-📥 **[Download the latest Windows Installer (.exe)](https://github.com/Rain0916/tuck-in/releases/latest)**
-
----
-
-## 快速开始（源码运行）
+### 源码运行与打包（中文）
 
 环境要求：Windows 10 / 11 + Node.js 18+
 
@@ -85,33 +63,72 @@ npm install
 
 # 2. 启动运行
 npm start
-```
 
-- 也可以直接双击根目录的 `Tuck In.vbs` 实现无黑框静默启动到右下角系统托盘。
-
-## 打包 Windows 安装程序
-
-```bash
+# 3. 打包 Windows NSIS 安装程序（输出至 dist/）
 npm run build:win
 ```
 
-打包完成后，安装包位于 `dist/` 目录（NSIS `.exe` 安装程序）。
+### ⭐ 支持项目
+
+- **⭐ GitHub 点亮 Star**：点击右上角 **`Star`** 是对独立免费开源项目最大的鼓励。
+- **⚡ 爱发电自愿赞助**：[https://ifdian.net/a/tuckin](https://ifdian.net/a/tuckin)
 
 ---
 
-## ⭐ 点亮一颗 Star & 支持作者（爱发电）
+## English
 
-如果 **Tuck In（进来）** 帮你把桌面变得更清爽、找文件更顺手：
+> A free, open-source, **100% local Windows 10 / 11 desktop organizer, instant full-disk file searcher, offline Quick Look viewer, visual website bookmark hub, and calendar reminder utility**.  
+> Silently docked at your screen edge and system tray — slide out in an instant to organize, search, preview, or drag files into any app, and glide away to keep your wallpaper spotless.  
+> ⭐ **If Tuck In helps keep your desktop calm, please Star this repository on GitHub** — every Star helps more Windows users discover this free open-source tool!
 
-1. **⭐ 先求一颗免费的小星星**：请顺手点击本页面右上角的 **`Star`**！星星越多，越多人能用上这款免费开源工具，真心感谢每一位点 Star 的朋友！
-2. **⚡ 爱发电自愿支持**：如果你想请作者喝杯水/咖啡，欢迎前往爱发电支持持续更新与维护：
-   - **爱发电主页**：[https://ifdian.net/a/tuckin](https://ifdian.net/a/tuckin)
-   - **GitHub 仓库**：[https://github.com/Rain0916/tuck-in](https://github.com/Rain0916/tuck-in)
+### Download & Install (Windows 10 / 11)
 
-> 本仓库为 Tuck In（进来）官方开源仓库，作者已入驻爱发电：[https://ifdian.net/a/tuckin](https://ifdian.net/a/tuckin)。
+- 🪟 **Microsoft Store (Recommended — Official signature, automatic updates)**:  
+  👉 **[Get Tuck In on Microsoft Store](https://apps.microsoft.com/detail/9p6m1crp6sc8)**
+- 👉 **GitHub Installer (`.exe`)**: Download `Tuck.In-Setup-1.11.0.exe` from **[GitHub Releases (Latest)](https://github.com/Rain0916/tuck-in/releases/latest)** — custom install path, silent startup, and safe overwrite upgrades that keep all your files & settings intact.
+- 👉 **GitHub Portable (`.zip`)**: Download `Tuck.In-Portable-1.11.0-win-x64.zip` — zero installation, extract and launch **`Tuck In.exe`** directly.
+- 💡 **SmartScreen note on `.exe` downloads**: As an independent open-source project without a commercial code-signing certificate, your browser may show a warning on the `.exe` installer. You can install directly from the Microsoft Store or use the Portable `.zip` package instead.
 
----
+### 5 Core Features at a Glance
 
-## 开源协议
+#### 1. Edge-Docked Silent Organizer — Effortless Cleanup
+- Docks quietly along the **Left, Right, or Top** screen edge with a **freely draggable edge trigger strip**, `Alt + Space` global hotkey, and fullscreen/maximized anti-misclick protection.
+- One-click desktop cleanup for files and shortcuts (with one-click **Restore to Original Location**), optional auto-watch for newly saved desktop items, marquee multi-select, app grouping, and custom `.xxx` extension auto-sorting rules.
 
-本项目基于 [MIT License](./LICENSE) 开源。
+#### 2. Instant Full-Disk Search — Built for Low RAM
+- Multi-threaded background indexer caches fixed drives locally for **~3ms multi-keyword search** across millions of files, complete with drive & type filters, live file-system watcher, keyboard navigation, Quick Look, and native drag-out directly into any desktop app.
+- **Smart RAM Sleep**: Automatically unloads the search index from RAM while idle and reloads it from disk in **~0.28s** the moment you click the search box.
+
+#### 3. Offline Quick Look (`Space`) — Design, Docs & 4K Media
+- Press **Spacebar** on any file for instant zero-dependency local preview: **4K `.psd` / `.psb` artwork, multi-artboard `.ai` vectors**, full CJK **PDF**, **`.docx` / `.doc`**, **`.xlsx` / `.xls` / `.csv`**, **`.pptx`**, crisp images, and inline hover playback for audio & 4K video.
+- 100% offline rendering — your artwork, spreadsheets, and documents never leave your PC.
+
+#### 4. Visual Website Bookmarks — One Slide Away
+- Dedicated **Websites** hub in the sidebar with visual category folders featuring automatic **2×2 icon mosaic covers**.
+- Paste or drag any link from your browser to auto-fetch crisp titles and site icons (privacy-hardened origin-only fetch cached locally as PNG), then click any icon to jump straight to the exact deep link.
+
+#### 5. Perpetual Calendar, Mapped Folders & Local Privacy
+- **Calendar & Floating Reminders** (toggleable in Settings): Daily checklists with gentle chime alerts and subtle dark frosted desktop reminder cards (**Done**, **Snooze 10m**, **Open Calendar**).
+- **Zero-Copy Mapped Folders**: Mirror Downloads, project directories, or asset libraries into the sidebar with live sync, Quick Look, and drag-out — unlinking never deletes original files.
+- **100% Local · 7 Languages · Free Forever**: Real-time switching across `English`, `简体中文`, `繁體中文`, `日本語`, `한국어`, `Deutsch`, and `Español`; one-click config backup/restore for migrating to a new PC; zero accounts, zero ads, zero telemetry.
+
+### Run from Source & Build (Windows)
+
+Requirements: Windows 10 / 11 + Node.js 18+
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Launch Tuck In locally
+npm start
+
+# 3. Build Windows NSIS installer (outputs to dist/)
+npm run build:win
+```
+
+### ⭐ Support & License
+
+- **⭐ Star on GitHub**: Clicking **`Star`** at the top right helps more Windows users find Tuck In.
+- **⚡ Voluntary Support (Afdian)**: [https://ifdian.net/a/tuckin](https://ifdian.net/a/tuckin)
+- **📄 License**: Released under the [MIT License](./LICENSE).

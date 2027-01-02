@@ -3,6 +3,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const i18n = require('./i18n.js');
+const {
+  STAGE_PREFIX,
+  CrossVolumeMoveError,
+  safeMoveSync,
+  safeMoveAsync,
+  safeCopySync,
+  safeReplaceFileSync,
+  cleanupAbandonedStagingSync,
+  getStagingDirForPair,
+  getPayloadDir,
+  readStageMeta,
+  verifyStagingCompletenessSync,
+  computeFileSha256Sync,
+  resumePendingStageSync,
+  resumePendingStageAsync,
+  recoverShortcutReplaceSync,
+} = require('./safe-move.cjs');
 
 const DESKTOP_HIDDEN_VAULT_NAME = '.TuckIn收纳箱';
 
@@ -139,59 +158,79 @@ function getUniquePath(destDir, baseName) {
   return path.join(destDir, `${stem}_${Date.now()}${ext}`);
 }
 
-function copyRecursiveSync(src, dest) {
-  const st = fs.lstatSync(src);
+function formatMoveErrorItem(extra, err) {
+  return {
+    ...extra,
+    error: err?.message || String(err),
+    errorCode: err?.code || 'MOVE_FAILED',
+    partial: !!err?.partial,
+    rolledBack: !!err?.rolledBack,
+    sourceIntact: err?.sourceIntact !== false,
+    sourceDir: err?.sourceDir || extra.srcPath || extra.sourceDir || extra.path || null,
+    targetDir: err?.targetDir || extra.destPath || extra.targetDir || null,
+    stagingDir: err?.stagingDir || null,
+    payloadDir: err?.payloadDir || (err?.stagingDir ? getPayloadDir(err.stagingDir) : null),
+    quarantineDir: err?.quarantineDir || null,
+    onlyInStaging: Array.isArray(err?.onlyInStaging) ? err.onlyInStaging : [],
+    remainingInSource: Array.isArray(err?.remainingInSource) ? err.remainingInSource : [],
+    recoveredToSource: Array.isArray(err?.recoveredToSource) ? err.recoveredToSource : [],
+    restoreFailed: Array.isArray(err?.restoreFailed) ? err.restoreFailed : [],
+    conflicts: Array.isArray(err?.conflicts) ? err.conflicts : [],
+    missingInStaging: Array.isArray(err?.missingInStaging) ? err.missingInStaging : [],
+    corruptedInStaging: Array.isArray(err?.corruptedInStaging) ? err.corruptedInStaging : [],
+    addedInSource: Array.isArray(err?.addedInSource) ? err.addedInSource : [],
+    modifiedInSource: Array.isArray(err?.modifiedInSource) ? err.modifiedInSource : [],
+    failedEntries: Array.isArray(err?.failedEntries) ? err.failedEntries : [],
+    lockedEntries: Array.isArray(err?.lockedEntries) ? err.lockedEntries : [],
+    missingInTarget: Array.isArray(err?.missingInTarget) ? err.missingInTarget : [],
+    corruptedInTarget: Array.isArray(err?.corruptedInTarget) ? err.corruptedInTarget : [],
+    availableInQuarantine: Array.isArray(err?.availableInQuarantine) ? err.availableInQuarantine : [],
+    oldBackupPath: err?.oldBackupPath || null,
+    newStagingPath: err?.newStagingPath || null,
+    expectedOldSha256: err?.expectedOldSha256 || null,
+    expectedNewSha256: err?.expectedNewSha256 || null,
+    oldRestored: !!err?.oldRestored,
+    oldRestoreFailed: !!err?.oldRestoreFailed,
+    oldBackupPreserved: !!err?.oldBackupPreserved,
+  };
+}
+
+function isValidSha256Hex(s) {
+  return typeof s === 'string' && /^[0-9a-f]{64}$/i.test(s);
+}
+
+function computePathDigestSummary(targetPath) {
+  if (!targetPath || !fs.existsSync(targetPath)) return null;
+  const st = fs.lstatSync(targetPath);
   if (st.isSymbolicLink()) {
-    const linkTarget = fs.readlinkSync(src);
-    fs.symlinkSync(linkTarget, dest);
-    return;
+    return 'REPARSE_SKIPPED';
+  }
+  if (st.isFile()) {
+    const h = computeFileSha256Sync(targetPath);
+    return `FILE:${h.size}:${h.sha256}`;
   }
   if (st.isDirectory()) {
-    fs.mkdirSync(dest, { recursive: true });
-    for (const entry of fs.readdirSync(src)) {
-      copyRecursiveSync(path.join(src, entry), path.join(dest, entry));
-    }
-    return;
-  }
-  fs.copyFileSync(src, dest);
-}
-
-function safeMoveSync(src, dest) {
-  if (isSamePath(src, dest)) return dest;
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  try {
-    fs.renameSync(src, dest);
-    return dest;
-  } catch (err) {
-    // Only fall back to copy+remove for cross-device moves (EXDEV).
-    // Never copy on EBUSY/EPERM (e.g., WPS/Office still holding the file open),
-    // otherwise retries would create duplicate copies in the vault!
-    if (err && err.code === 'EXDEV') {
-      const srcStat = fs.lstatSync(src);
-      copyRecursiveSync(src, dest);
-      // Verify copied target exists (and matches size for regular files) before removing source
-      const dstStat = fs.lstatSync(dest);
-      if (srcStat.isFile() && dstStat.size !== srcStat.size) {
-        try { fs.rmSync(dest, { recursive: true, force: true }); } catch {}
-        throw new Error('跨盘复制校验未通过，已保留原文件');
+    const entries = [];
+    const walk = (cur, rel) => {
+      for (const name of fs.readdirSync(cur).sort()) {
+        const full = path.join(cur, name);
+        const r = rel ? `${rel}/${name}` : name;
+        const est = fs.lstatSync(full);
+        if (est.isSymbolicLink()) {
+          entries.push(`L:${r}`);
+        } else if (est.isDirectory()) {
+          entries.push(`D:${r}`);
+          walk(full, r);
+        } else if (est.isFile()) {
+          const h = computeFileSha256Sync(full);
+          entries.push(`F:${r}:${h.size}:${h.sha256}`);
+        }
       }
-      try {
-        fs.rmSync(src, { recursive: true, force: true });
-      } catch (rmErr) {
-        // Source is still locked -> roll back the copied target so zero duplicates are left behind
-        try { fs.rmSync(dest, { recursive: true, force: true }); } catch {}
-        throw rmErr;
-      }
-      return dest;
-    }
-    throw err;
+    };
+    walk(targetPath, '');
+    return `DIR:${crypto.createHash('sha256').update(entries.join('\n')).digest('hex')}`;
   }
-}
-
-function safeCopySync(src, dest) {
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  copyRecursiveSync(src, dest);
-  return dest;
+  return null;
 }
 
 class DeskTagStorage {
@@ -482,6 +521,33 @@ class DeskTagStorage {
       return { ok: false, error: '新目录与原目录存在父子包含关系，无法一键迁移，请先选择独立目录或选择「仅切换目录」' };
     }
 
+    let sourceEntries = [];
+    if (moveFiles) {
+      try {
+        if (!fs.existsSync(oldDir) || !fs.statSync(oldDir).isDirectory()) {
+          throw Object.assign(new Error(`原收纳目录不可访问：${oldDir}`), { code: 'ENOENT' });
+        }
+        sourceEntries = fs.readdirSync(oldDir).filter(n => !this._shouldIgnoreEntry(n));
+      } catch (enumErr) {
+        const lang = this.data.settings.language || 'zh-CN';
+        return {
+          ok: false,
+          partial: false,
+          switchedStorageDir: false,
+          movedCount: 0,
+          errors: [{ name: path.basename(oldDir) || oldDir, errorCode: enumErr?.code || 'SOURCE_DIR_UNREACHABLE', error: enumErr?.message || String(enumErr) }],
+          errorCode: 'SOURCE_DIR_UNREACHABLE',
+          oldDir,
+          targetDir,
+          remainingInOldDir: [],
+          storageDir: this.data.settings.storageDir,
+          usedDesktopHiddenVault: false,
+          settings: this.getSettings(),
+          error: i18n.formatMoveText(lang, 'mvMigSourceUnreachable', { dir: oldDir }),
+        };
+      }
+    }
+
     fs.mkdirSync(targetDir, { recursive: true });
     // Apply hidden attributes BEFORE moving files so Windows Desktop never flashes a visible folder
     this.hideDesktopVaultOnWindows(targetDir);
@@ -497,39 +563,41 @@ class DeskTagStorage {
       const oldFilesMeta = { ...(oldVault.files || {}) };
       const nextFilesMeta = { ...(newVault.files || {}) };
 
-      if (fs.existsSync(oldDir)) {
-        const entries = fs.readdirSync(oldDir).filter(n => !this._shouldIgnoreEntry(n));
-        for (const name of entries) {
-          const srcFull = path.join(oldDir, name);
-          const destFull = getUniquePath(targetDir, name);
-          const finalName = path.basename(destFull);
-          try {
-            safeMoveSync(srcFull, destFull);
-            movedCount++;
-            // Re-map exact key & any subfolder child keys into the new vault
-            const oldPrefix = name + '/';
-            const newPrefix = finalName + '/';
-            if (oldFilesMeta[name]) {
-              nextFilesMeta[finalName] = oldFilesMeta[name];
-              delete oldFilesMeta[name];
-            }
-            for (const [k, v] of Object.entries(oldFilesMeta)) {
-              if (k.startsWith(oldPrefix)) {
-                nextFilesMeta[newPrefix + k.slice(oldPrefix.length)] = v;
-                delete oldFilesMeta[k];
-              }
-            }
-          } catch (err) {
-            errors.push({ name, error: err?.message || String(err) });
+      for (const name of sourceEntries) {
+        const srcFull = path.join(oldDir, name);
+        const destFull = getUniquePath(targetDir, name);
+        const finalName = path.basename(destFull);
+        try {
+          safeMoveSync(srcFull, destFull, {
+            onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+              kind: 'migrate', originOp: 'migrate', name, oldDir, newDir: targetDir, sourceDir: srcFull, targetDir: destFull, stagingDir: stageDir, phase: 'copy',
+            }),
+          });
+          this.removePendingMoveRecovery(getStagingDirForPair(srcFull, destFull));
+          movedCount++;
+          // Re-map exact key & any subfolder child keys into the new vault
+          const oldPrefix = name + '/';
+          const newPrefix = finalName + '/';
+          if (oldFilesMeta[name]) {
+            nextFilesMeta[finalName] = oldFilesMeta[name];
+            delete oldFilesMeta[name];
           }
+          for (const [k, v] of Object.entries(oldFilesMeta)) {
+            if (k.startsWith(oldPrefix)) {
+              nextFilesMeta[newPrefix + k.slice(oldPrefix.length)] = v;
+              delete oldFilesMeta[k];
+            }
+          }
+        } catch (err) {
+          errors.push(formatMoveErrorItem({ name, srcPath: srcFull, destPath: destFull }, err));
         }
       }
 
       this.data.vaults[oldKey] = { files: oldFilesMeta };
       this.data.vaults[newKey] = { files: nextFilesMeta };
 
-      // Clean up empty hidden desktop vault if user migrated away from Desktop
-      if (this.isDesktopHiddenVault(oldDir)) {
+      // Clean up empty hidden desktop vault ONLY if zero errors and directory is empty
+      if (errors.length === 0 && this.isDesktopHiddenVault(oldDir)) {
         try {
           if (fs.existsSync(oldDir) && fs.readdirSync(oldDir).length === 0) {
             if (process.platform === 'win32') {
@@ -539,6 +607,78 @@ class DeskTagStorage {
           }
         } catch {}
       }
+
+      if (errors.length > 0) {
+        const remainingInOldDir = errors.map(e => e.name);
+        const hasPartial = errors.some(e => e.partial);
+        const hasUniqueStagedFiles = errors.some(e => e.partial || e.stagingDir || (e.onlyInStaging && e.onlyInStaging.length > 0));
+        const stagingItems = errors.filter(e => e.stagingDir).map(e => ({
+          name: e.name,
+          sourceDir: e.sourceDir,
+          targetDir: e.targetDir,
+          stagingDir: e.stagingDir,
+          onlyInStaging: e.onlyInStaging || [],
+        }));
+        for (const e of errors) {
+          if (e.partial || e.stagingDir || e.quarantineDir) {
+            const errorState = e.errorCode === 'QUARANTINE_CLEANUP_BLOCKED'
+              ? 'quarantine-blocked'
+              : (e.errorCode === 'SRC_MODIFIED_DURING_MOVE' && e.quarantineDir && (!e.stagingDir || e.stage === 'commit') ? 'quarantine-conflict' : null);
+            try {
+              this.recordPendingMoveRecovery({
+                kind: 'migrate',
+                originOp: 'migrate',
+                errorState,
+                name: e.name,
+                oldDir,
+                newDir: targetDir,
+                sourceDir: e.sourceDir || path.join(oldDir, e.name),
+                targetDir: e.targetDir || path.join(targetDir, e.name),
+                stagingDir: e.stagingDir || null,
+                quarantineDir: e.quarantineDir || null,
+                onlyInStaging: e.onlyInStaging || [],
+                remainingInSource: e.remainingInSource || [],
+                errorCode: e.errorCode,
+                error: e.error,
+              });
+            } catch (recErr) {
+              console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+            }
+          }
+        }
+        const sourceEmpty = fs.existsSync(oldDir)
+          ? fs.readdirSync(oldDir).filter(n => !this._shouldIgnoreEntry(n)).length === 0
+          : true;
+        const switchedStorageDir = movedCount > 0;
+        if (switchedStorageDir) {
+          this.data.settings.storageDir = targetDir;
+          this.ensureStorageDir();
+        }
+        this.save();
+        const lang = this.data.settings.language || 'zh-CN';
+        const detail = movedCount > 0
+          ? i18n.formatMoveText(lang, 'mvMigPartialSwitched', { moved: movedCount, failed: errors.length })
+          : hasUniqueStagedFiles
+            ? i18n.formatMoveText(lang, 'mvMigFailedWithStaging', { failed: errors.length })
+            : i18n.formatMoveText(lang, 'mvMigFailedNoSwitch', { failed: errors.length });
+        return {
+          ok: false,
+          partial: movedCount > 0 || hasPartial || hasUniqueStagedFiles,
+          hasUniqueStagedFiles,
+          sourceEmpty,
+          stagingItems,
+          switchedStorageDir,
+          movedCount,
+          errors,
+          oldDir,
+          targetDir,
+          remainingInOldDir,
+          storageDir: this.data.settings.storageDir,
+          usedDesktopHiddenVault: switchedStorageDir ? usedDesktopHiddenVault : false,
+          settings: this.getSettings(),
+          error: detail,
+        };
+      }
     }
 
     this.data.settings.storageDir = targetDir;
@@ -546,8 +686,13 @@ class DeskTagStorage {
     this.save();
     return {
       ok: true,
+      partial: false,
+      switchedStorageDir: true,
       movedCount,
-      errors,
+      errors: [],
+      oldDir,
+      targetDir,
+      remainingInOldDir: [],
       storageDir: targetDir,
       usedDesktopHiddenVault,
       settings: this.getSettings(),
@@ -1058,6 +1203,14 @@ class DeskTagStorage {
     if (idx < 0) return { ok: false, error: '映射文件夹不存在' };
     // Unmaps only — never deletes or alters any local files!
     const [removed] = this.data.linkedFolders.splice(idx, 1);
+    const vm = this.data.settings?.viewModes;
+    if (vm && typeof vm === 'object') {
+      const rootKey = `__link__:${linkId}`;
+      const subPrefix = `${rootKey}/`;
+      for (const k of Object.keys(vm)) {
+        if (k === rootKey || k.startsWith(subPrefix)) delete vm[k];
+      }
+    }
     this.save();
     return { ok: true, removed };
   }
@@ -1149,10 +1302,51 @@ class DeskTagStorage {
       try {
         const destPath = getUniquePath(destDir, path.basename(src));
         if (action === 'copy') safeCopySync(src, destPath);
-        else safeMoveSync(src, destPath);
+        else {
+          safeMoveSync(src, destPath, {
+            onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+              kind: 'linked-ingest',
+              originOp: 'linked-ingest',
+              linkId,
+              subRel,
+              name: path.basename(src),
+              sourceDir: src,
+              targetDir: destPath,
+              stagingDir: stageDir,
+              phase: 'copy',
+            }),
+          });
+          this.removePendingMoveRecovery(getStagingDirForPair(src, destPath));
+        }
         added.push({ fullPath: destPath, name: path.basename(destPath) });
       } catch (err) {
-        errors.push({ path: src, error: err?.message || String(err) });
+        const item = formatMoveErrorItem({ path: src, destPath: null }, err);
+        errors.push({ path: src, error: item.error, ...item });
+        if (item.partial || item.stagingDir || item.quarantineDir) {
+          const errorState = item.errorCode === 'QUARANTINE_CLEANUP_BLOCKED'
+            ? 'quarantine-blocked'
+            : (item.errorCode === 'SRC_MODIFIED_DURING_MOVE' && item.quarantineDir && (!item.stagingDir || item.stage === 'commit') ? 'quarantine-conflict' : null);
+          try {
+            this.recordPendingMoveRecovery({
+              kind: 'linked-ingest',
+              originOp: 'linked-ingest',
+              errorState,
+              linkId,
+              subRel,
+              name: path.basename(src),
+              sourceDir: item.sourceDir || src,
+              targetDir: item.targetDir || destDir,
+              stagingDir: item.stagingDir || null,
+              quarantineDir: item.quarantineDir || null,
+              onlyInStaging: item.onlyInStaging,
+              remainingInSource: item.remainingInSource,
+              errorCode: item.errorCode,
+              error: item.error,
+            });
+          } catch (recErr) {
+            console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+          }
+        }
       }
     }
     return { ok: true, added, errors };
@@ -1469,6 +1663,25 @@ class DeskTagStorage {
     const tagId = matchedSuffixTag || this.resolveAutoTagForFile(fullPath, isDir, 'tag_red');
     const tag = this.data.tags.find(t => t.id === tagId);
     const res = this.ingestExternalFiles([fullPath], tagId, 'move', { replaceExistingShortcut: true });
+    return { ...res, tagId, tagName: tag?.name || '未归类', fileName: path.basename(fullPath) };
+  }
+
+  async autoIngestDesktopPathAsync(fullPath, opts = {}) {
+    if (isSamePath(this.desktopDir, this.data.settings.storageDir)) {
+      return { ok: false, skipped: true };
+    }
+    if (!fullPath || !fs.existsSync(fullPath)) return { ok: false, skipped: true };
+    if (this.shouldSkipAutoDesktopFile(fullPath)) return { ok: false, skipped: true };
+
+    let isDir = false;
+    try { isDir = fs.statSync(fullPath).isDirectory(); } catch { return { ok: false, skipped: true }; }
+    const matchedSuffixTag = isDir ? null : this.findMatchedSuffixTag(fullPath);
+    if (opts.requireMatchedSuffix && !matchedSuffixTag) {
+      return { ok: false, skipped: true };
+    }
+    const tagId = matchedSuffixTag || this.resolveAutoTagForFile(fullPath, isDir, 'tag_red');
+    const tag = this.data.tags.find(t => t.id === tagId);
+    const res = await this.ingestExternalFilesAsync([fullPath], tagId, 'move', { replaceExistingShortcut: true, signal: opts.signal });
     return { ...res, tagId, tagName: tag?.name || '未归类', fileName: path.basename(fullPath) };
   }
 
@@ -1920,12 +2133,12 @@ class DeskTagStorage {
         continue;
       }
 
+      let destPath = null;
       try {
         const baseName = path.basename(src);
         const ext = path.extname(baseName).toLowerCase();
         const exactDest = path.join(destDir, baseName);
         let replacedExisting = false;
-        let destPath = null;
 
         // Deduplicate app shortcuts (.lnk / .url): when an app auto-updates and re-creates its
         // desktop shortcut with the same name, replace the existing vault shortcut in place
@@ -1950,14 +2163,32 @@ class DeskTagStorage {
         if (action === 'copy') {
           safeCopySync(src, destPath);
         } else if (replacedExisting) {
-          try {
-            fs.renameSync(src, destPath);
-          } catch {
-            fs.unlinkSync(destPath);
-            safeMoveSync(src, destPath);
-          }
+          safeReplaceFileSync(src, destPath, {
+            onStageInit: (info) => this.recordPendingMoveRecovery({
+              kind: 'shortcut-replace',
+              originOp: 'shortcut-replace',
+              name: path.basename(src),
+              tagId: tagId || null,
+              sourceDir: info.sourceDir || src,
+              targetDir: info.targetDir || destPath,
+              stagingDir: info.stageDir,
+              newStagingPath: info.newStagingPath || null,
+              oldBackupPath: info.oldBackupPath || null,
+              quarantineDir: info.quarantineDir || null,
+              expectedOldSha256: info.expectedOldSha256 || null,
+              expectedNewSha256: info.expectedNewSha256 || null,
+              sourceIdentity: info.sourceIdentity || null,
+              phase: 'quarantine-init',
+            }),
+          });
+          this.removePendingMoveRecovery(getStagingDirForPair(src, destPath));
         } else {
-          safeMoveSync(src, destPath);
+          safeMoveSync(src, destPath, {
+            onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+              kind: 'ingest', originOp: 'ingest', name: path.basename(src), tagId: tagId || null, sourceDir: src, targetDir: destPath, stagingDir: stageDir, phase: 'copy',
+            }),
+          });
+          this.removePendingMoveRecovery(getStagingDirForPair(src, destPath));
         }
 
         const relKey = this._relKey(destPath);
@@ -1971,12 +2202,63 @@ class DeskTagStorage {
         if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
         added.push({ relPath: relKey, fullPath: destPath, action, replacedExisting });
       } catch (err) {
-        errors.push({ path: src, error: err?.message || String(err) });
+        const item = formatMoveErrorItem({ path: src, destPath: destPath || null }, err);
+        errors.push(item);
+        if (err?.committed && destPath && isSubPath(root, destPath) && fs.existsSync(destPath)) {
+          const relKey = this._relKey(destPath);
+          const prevMeta = vault.files[relKey] || {};
+          vault.files[relKey] = {
+            ...prevMeta,
+            tagId: tagId || prevMeta.tagId || null,
+            addedAt: prevMeta.addedAt || Date.now(),
+            originPath: action === 'move' ? src : (prevMeta.originPath || null),
+          };
+          if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
+        }
+        if (item.partial || item.stagingDir || item.quarantineDir || item.oldBackupPath || item.newStagingPath) {
+          const isShortcut = item.errorCode === 'SHORTCUT_REPLACE_COMMIT_FAILED' || !!(item.oldBackupPath || item.newStagingPath);
+          const originOp = isShortcut ? 'shortcut-replace' : 'ingest';
+          const errorState = item.errorCode === 'QUARANTINE_CLEANUP_BLOCKED'
+            ? 'quarantine-blocked'
+            : (item.errorCode === 'SRC_MODIFIED_DURING_MOVE' && item.quarantineDir && (!item.stagingDir || item.stage === 'commit') ? 'quarantine-conflict' : null);
+          try {
+            this.recordPendingMoveRecovery({
+              kind: originOp,
+              originOp,
+              errorState,
+              name: path.basename(src),
+              tagId: tagId || null,
+              sourceDir: item.sourceDir || src,
+              targetDir: item.targetDir || destPath || null,
+              stagingDir: item.stagingDir || item.newStagingPath || item.oldBackupPath || null,
+              oldBackupPath: item.oldBackupPath || null,
+              newStagingPath: item.newStagingPath || null,
+              expectedOldSha256: item.expectedOldSha256 || null,
+              expectedNewSha256: item.expectedNewSha256 || null,
+              sourceIdentity: err?.sourceIdentity || null,
+              committed: !!err?.committed,
+              sourcePreserved: !!err?.sourcePreserved,
+              oldBackupPreserved: !!err?.oldBackupPreserved,
+              oldRestored: !!item.oldRestored,
+              oldRestoreFailed: !!item.oldRestoreFailed,
+              quarantineDir: item.quarantineDir || null,
+              onlyInStaging: item.onlyInStaging,
+              remainingInSource: item.remainingInSource,
+              errorCode: item.errorCode,
+              error: item.error,
+            });
+          } catch (recErr) {
+            console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+          }
+        } else if (destPath) {
+          this.removePendingMoveRecovery(getStagingDirForPair(src, destPath));
+        }
       }
     }
 
     this.save();
-    return { ok: true, added, errors, action };
+    const hasPartial = (added.length > 0 && errors.length > 0) || errors.some(e => e.partial);
+    return { ok: errors.length === 0, partial: hasPartial, added, errors, action };
   }
 
   renameFileOnDisk(relPath, newName) {
@@ -2013,9 +2295,31 @@ class DeskTagStorage {
   restoreFileToOrigin(relPath) {
     const root = this.data.settings.storageDir;
     const currentFull = path.join(root, ...String(relPath).split('/'));
-    if (!fs.existsSync(currentFull)) return { ok: false, error: '文件不存在' };
     const vault = this._getVault();
     const meta = vault.files[relPath];
+    const targetDir = meta?.originPath ? path.dirname(meta.originPath) : this.desktopDir;
+    const desiredName = meta?.originPath ? path.basename(meta.originPath) : path.basename(currentFull);
+
+    // Item 4 bullet 2: If currentFull was already emptied/removed after a commit-failed restore,
+    // allow resuming directly from the pending staging record!
+    if (!fs.existsSync(currentFull)) {
+      const pending = this._findPendingRecoveryForSource(currentFull, relPath, path.join(targetDir, desiredName));
+      if (pending && pending.stagingDir && fs.existsSync(pending.stagingDir)) {
+        try {
+          const resumedTo = resumePendingStageSync(pending.stagingDir);
+          delete vault.files[relPath];
+          this.save();
+          this.removePendingMoveRecovery(pending.opId || pending.stagingDir);
+          return { ok: true, restoredTo: resumedTo, resumedFromStaging: true };
+        } catch (rErr) {
+          return {
+            ok: false,
+            ...formatMoveErrorItem({ relPath, sourceDir: currentFull, targetDir: pending.targetDir || path.join(targetDir, desiredName), stagingDir: pending.stagingDir }, rErr),
+          };
+        }
+      }
+      return { ok: false, error: '文件不存在' };
+    }
 
     // Special case: Windows Desktop system icon (此电脑 / 回收站)
     if (meta?.systemIconKey && SYSTEM_DESKTOP_ICONS[meta.systemIconKey]) {
@@ -2025,30 +2329,93 @@ class DeskTagStorage {
       this.save();
       return { ok: true, restoredSystemIconGuid: def.guid, restoredName: def.name };
     }
-    const targetDir = meta?.originPath ? path.dirname(meta.originPath) : this.desktopDir;
-    const desiredName = meta?.originPath ? path.basename(meta.originPath) : path.basename(currentFull);
+    let attemptedDest = path.join(targetDir, desiredName);
     try {
       fs.mkdirSync(targetDir, { recursive: true });
-      const destPath = getUniquePath(targetDir, desiredName);
-      safeMoveSync(currentFull, destPath);
+      attemptedDest = getUniquePath(targetDir, desiredName);
+      safeMoveSync(currentFull, attemptedDest, {
+        onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+          kind: 'restore', name: desiredName, relPath, sourceDir: currentFull, targetDir: attemptedDest, stagingDir: stageDir, phase: 'copy',
+        }),
+      });
       delete vault.files[relPath];
       this.save();
-      return { ok: true, restoredTo: destPath };
+      this.removePendingMoveRecovery(getStagingDirForPair(currentFull, attemptedDest));
+      return { ok: true, restoredTo: attemptedDest };
     } catch (err) {
-      // If origin was Windows Public Desktop (requires admin), fall back cleanly to current user's Desktop
-      if (!isSamePath(targetDir, this.desktopDir)) {
+      // STRICT M04 GUARD:
+      const isCrossVolSourceOrPartialErr = !!(
+        err?.isCrossVolumeMoveError && (
+          err.partial ||
+          err.hadPartialCleanup ||
+          err.stage === 'source-cleanup' ||
+          err.stage === 'rollback' ||
+          err.stage === 'commit' ||
+          err.stage === 'post-commit-verify' ||
+          err.stage === 'verify' ||
+          err.sourceIntact === false ||
+          err.stagingDir ||
+          err.quarantineDir ||
+          (Array.isArray(err.onlyInStaging) && err.onlyInStaging.length > 0) ||
+          (Array.isArray(err.restoreFailed) && err.restoreFailed.length > 0) ||
+          (Array.isArray(err.conflicts) && err.conflicts.length > 0)
+        )
+      );
+      const canFallbackToDesktop =
+        !isSamePath(targetDir, this.desktopDir) &&
+        !isCrossVolSourceOrPartialErr &&
+        !err?.partial &&
+        err?.sourceIntact !== false &&
+        fs.existsSync(currentFull);
+
+      if (canFallbackToDesktop) {
         try {
           fs.mkdirSync(this.desktopDir, { recursive: true });
           const fallbackDest = getUniquePath(this.desktopDir, desiredName);
-          safeMoveSync(currentFull, fallbackDest);
+          safeMoveSync(currentFull, fallbackDest, {
+            onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+              kind: 'restore', originOp: 'restore', name: desiredName, relPath, sourceDir: currentFull, targetDir: fallbackDest, stagingDir: stageDir, phase: 'copy',
+            }),
+          });
           delete vault.files[relPath];
           this.save();
-          return { ok: true, restoredTo: fallbackDest };
+          this.removePendingMoveRecovery(getStagingDirForPair(currentFull, fallbackDest));
+          return { ok: true, restoredTo: fallbackDest, usedDesktopFallback: true };
         } catch (err2) {
-          return { ok: false, error: err2?.message || String(err2) };
+          return {
+            ok: false,
+            ...formatMoveErrorItem({ relPath, sourceDir: currentFull, targetDir: attemptedDest }, err2),
+          };
         }
       }
-      return { ok: false, error: err?.message || String(err) };
+      const outErr = formatMoveErrorItem({ relPath, sourceDir: currentFull, targetDir: attemptedDest }, err);
+      if (outErr.partial || outErr.stagingDir || outErr.quarantineDir) {
+        const errorState = outErr.errorCode === 'QUARANTINE_CLEANUP_BLOCKED'
+          ? 'quarantine-blocked'
+          : (outErr.errorCode === 'SRC_MODIFIED_DURING_MOVE' && outErr.quarantineDir && (!outErr.stagingDir || outErr.stage === 'commit') ? 'quarantine-conflict' : null);
+        try {
+          this.recordPendingMoveRecovery({
+            kind: 'restore',
+            originOp: 'restore',
+            errorState,
+            name: desiredName,
+            relPath,
+            sourceDir: currentFull,
+            targetDir: attemptedDest,
+            stagingDir: outErr.stagingDir || null,
+            quarantineDir: outErr.quarantineDir || null,
+            onlyInStaging: outErr.onlyInStaging,
+            remainingInSource: outErr.remainingInSource,
+            errorCode: outErr.errorCode,
+            error: outErr.error,
+          });
+        } catch (recErr) {
+          console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+        }
+      } else {
+        this.removePendingMoveRecovery(getStagingDirForPair(currentFull, attemptedDest));
+      }
+      return { ok: false, ...outErr };
     }
   }
 
@@ -2132,33 +2499,1519 @@ class DeskTagStorage {
       }
 
       const isFromPublic = !!(publicDesktop && isSubPath(publicDesktop, fullPath));
+
+      // Public Desktop boundary: NEVER send Public Desktop originals into ordinary move-cleanup!
+      // Always perform safe verified copy first, preserve original untouched, and queue for explicit UAC elevation.
+      if (isFromPublic) {
+        const copyRes = this.ingestExternalFiles([fullPath], chosenTag, 'copy', { replaceExistingShortcut: true });
+        if (copyRes.added?.length) {
+          const addedRel = copyRes.added[0].relPath;
+          const vaultFullPath = copyRes.added[0].fullPath;
+          if (addedRel && vault.files[addedRel]) {
+            vault.files[addedRel].originPath = fullPath;
+          }
+          movedCount += copyRes.added.length;
+          pendingAdminRemovals.push({
+            fullPath,
+            name: path.basename(fullPath),
+            vaultRelPath: addedRel,
+            vaultFullPath,
+            digest: computePathDigestSummary(vaultFullPath),
+          });
+          continue;
+        }
+        if (copyRes.errors?.length) errors.push(...copyRes.errors);
+        continue;
+      }
+
       const res = this.ingestExternalFiles([fullPath], chosenTag, 'move', { replaceExistingShortcut: true });
       if (res.added?.length) {
         movedCount += res.added.length;
         continue;
       }
 
-      // If Public Desktop denied direct delete (needs Windows UAC elevation):
-      // copy safely into storageDir first, verify, and queue original path for one-shot UAC removal!
-      if (isFromPublic && res.errors?.length) {
-        const copyRes = this.ingestExternalFiles([fullPath], chosenTag, 'copy', { replaceExistingShortcut: true });
-        if (copyRes.added?.length) {
-          const addedRel = copyRes.added[0].relPath;
-          if (addedRel && vault.files[addedRel]) {
-            vault.files[addedRel].originPath = fullPath;
-          }
-          movedCount += copyRes.added.length;
-          pendingAdminRemovals.push(fullPath);
-          continue;
-        }
-      }
-
       if (res.errors?.length) errors.push(...res.errors);
     }
 
     if (pendingAdminRemovals.length) this.save();
-    return { ok: true, movedCount, errors, pendingAdminRemovals };
+    return {
+      ok: errors.length === 0,
+      partial: (movedCount > 0 && errors.length > 0) || errors.some(e => e.partial),
+      movedCount,
+      errors,
+      pendingAdminRemovals,
+    };
   }
+
+  /**
+   * Cooperative async counterparts using safeMoveAsync (yieldEveryMs=12) so Electron's
+   * main-process event loop stays responsive during 10,000-file / multi-GB cross-volume moves.
+   */
+  async migrateStorageDirectoryAsync(nextDir, moveFiles = true, moveOpts = {}) {
+    const oldDir = path.resolve(this.data.settings.storageDir);
+    const rawTarget = String(nextDir || '').trim();
+    if (!rawTarget) return { ok: false, error: '目标目录无效' };
+    const targetDir = this.resolveEffectiveStorageDir(rawTarget);
+    const usedDesktopHiddenVault = this.isDesktopHiddenVault(targetDir);
+    if (isSamePath(oldDir, targetDir)) {
+      this.hideDesktopVaultOnWindows(targetDir);
+      return { ok: true, partial: false, switchedStorageDir: true, movedCount: 0, errors: [], oldDir, targetDir, remainingInOldDir: [], storageDir: targetDir, usedDesktopHiddenVault, settings: this.getSettings() };
+    }
+    if (moveFiles && (isSubPath(oldDir, targetDir) || isSubPath(targetDir, oldDir))) {
+      return { ok: false, error: '新目录与原目录存在父子包含关系，无法一键迁移，请先选择独立目录或选择「仅切换目录」' };
+    }
+
+    let sourceEntries = [];
+    if (moveFiles) {
+      try {
+        if (!fs.existsSync(oldDir) || !fs.statSync(oldDir).isDirectory()) {
+          throw Object.assign(new Error(`原收纳目录不可访问：${oldDir}`), { code: 'ENOENT' });
+        }
+        sourceEntries = fs.readdirSync(oldDir).filter(n => !this._shouldIgnoreEntry(n));
+      } catch (enumErr) {
+        const lang = this.data.settings.language || 'zh-CN';
+        return {
+          ok: false,
+          partial: false,
+          switchedStorageDir: false,
+          movedCount: 0,
+          errors: [{ name: path.basename(oldDir) || oldDir, errorCode: enumErr?.code || 'SOURCE_DIR_UNREACHABLE', error: enumErr?.message || String(enumErr) }],
+          errorCode: 'SOURCE_DIR_UNREACHABLE',
+          oldDir,
+          targetDir,
+          remainingInOldDir: [],
+          storageDir: this.data.settings.storageDir,
+          usedDesktopHiddenVault: false,
+          settings: this.getSettings(),
+          error: i18n.formatMoveText(lang, 'mvMigSourceUnreachable', { dir: oldDir }),
+        };
+      }
+    }
+
+    fs.mkdirSync(targetDir, { recursive: true });
+    this.hideDesktopVaultOnWindows(targetDir);
+    let movedCount = 0;
+    const errors = [];
+
+    if (moveFiles) {
+      const oldKey = normalizeDirKey(oldDir);
+      const newKey = normalizeDirKey(targetDir);
+      const oldVault = this.data.vaults[oldKey] || { files: {} };
+      const newVault = this.data.vaults[newKey] || { files: {} };
+      const oldFilesMeta = { ...(oldVault.files || {}) };
+      const nextFilesMeta = { ...(newVault.files || {}) };
+
+      for (const name of sourceEntries) {
+        const srcFull = path.join(oldDir, name);
+        const destFull = getUniquePath(targetDir, name);
+        const finalName = path.basename(destFull);
+        try {
+          await safeMoveAsync(srcFull, destFull, {
+            yieldEveryMs: 12,
+            onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+              kind: 'migrate', originOp: 'migrate', name, oldDir, newDir: targetDir, sourceDir: srcFull, targetDir: destFull, stagingDir: stageDir, phase: 'copy',
+            }),
+            ...moveOpts,
+          });
+          this.removePendingMoveRecovery(getStagingDirForPair(srcFull, destFull));
+          movedCount++;
+          const oldPrefix = name + '/';
+          const newPrefix = finalName + '/';
+          if (oldFilesMeta[name]) {
+            nextFilesMeta[finalName] = oldFilesMeta[name];
+            delete oldFilesMeta[name];
+          }
+          for (const [k, v] of Object.entries(oldFilesMeta)) {
+            if (k.startsWith(oldPrefix)) {
+              nextFilesMeta[newPrefix + k.slice(oldPrefix.length)] = v;
+              delete oldFilesMeta[k];
+            }
+          }
+        } catch (err) {
+          errors.push(formatMoveErrorItem({ name, srcPath: srcFull, destPath: destFull }, err));
+        }
+      }
+
+      this.data.vaults[oldKey] = { files: oldFilesMeta };
+      this.data.vaults[newKey] = { files: nextFilesMeta };
+
+      if (errors.length === 0 && this.isDesktopHiddenVault(oldDir)) {
+        try {
+          if (fs.existsSync(oldDir) && fs.readdirSync(oldDir).length === 0) {
+            if (process.platform === 'win32') {
+              try { execFileSync('attrib.exe', ['-H', '-S', oldDir], { windowsHide: true, stdio: 'ignore' }); } catch {}
+            }
+            fs.rmdirSync(oldDir);
+          }
+        } catch {}
+      }
+
+      if (errors.length > 0) {
+        const remainingInOldDir = errors.map(e => e.name);
+        const hasPartial = errors.some(e => e.partial);
+        const hasUniqueStagedFiles = errors.some(e => e.partial || e.stagingDir || (e.onlyInStaging && e.onlyInStaging.length > 0));
+        const stagingItems = errors.filter(e => e.stagingDir).map(e => ({
+          name: e.name,
+          sourceDir: e.sourceDir,
+          targetDir: e.targetDir,
+          stagingDir: e.stagingDir,
+          onlyInStaging: e.onlyInStaging || [],
+        }));
+        for (const e of errors) {
+          if (e.partial || e.stagingDir || e.quarantineDir) {
+            const errorState = e.errorCode === 'QUARANTINE_CLEANUP_BLOCKED'
+              ? 'quarantine-blocked'
+              : (e.errorCode === 'SRC_MODIFIED_DURING_MOVE' && e.quarantineDir && (!e.stagingDir || e.stage === 'commit') ? 'quarantine-conflict' : null);
+            try {
+              this.recordPendingMoveRecovery({
+                kind: 'migrate',
+                originOp: 'migrate',
+                errorState,
+                name: e.name,
+                oldDir,
+                newDir: targetDir,
+                sourceDir: e.sourceDir || path.join(oldDir, e.name),
+                targetDir: e.targetDir || path.join(targetDir, e.name),
+                stagingDir: e.stagingDir || null,
+                quarantineDir: e.quarantineDir || null,
+                onlyInStaging: e.onlyInStaging || [],
+                remainingInSource: e.remainingInSource || [],
+                errorCode: e.errorCode,
+                error: e.error,
+              });
+            } catch (recErr) {
+              console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+            }
+          }
+        }
+        const sourceEmpty = fs.existsSync(oldDir)
+          ? fs.readdirSync(oldDir).filter(n => !this._shouldIgnoreEntry(n)).length === 0
+          : true;
+        const switchedStorageDir = movedCount > 0;
+        if (switchedStorageDir) {
+          this.data.settings.storageDir = targetDir;
+          this.ensureStorageDir();
+        }
+        this.save();
+        const lang = this.data.settings.language || 'zh-CN';
+        const detail = movedCount > 0
+          ? i18n.formatMoveText(lang, 'mvMigPartialSwitched', { moved: movedCount, failed: errors.length })
+          : hasUniqueStagedFiles
+            ? i18n.formatMoveText(lang, 'mvMigFailedWithStaging', { failed: errors.length })
+            : i18n.formatMoveText(lang, 'mvMigFailedNoSwitch', { failed: errors.length });
+        return {
+          ok: false,
+          partial: movedCount > 0 || hasPartial || hasUniqueStagedFiles,
+          hasUniqueStagedFiles,
+          sourceEmpty,
+          stagingItems,
+          switchedStorageDir,
+          movedCount,
+          errors,
+          oldDir,
+          targetDir,
+          remainingInOldDir,
+          storageDir: this.data.settings.storageDir,
+          usedDesktopHiddenVault: switchedStorageDir ? usedDesktopHiddenVault : false,
+          settings: this.getSettings(),
+          error: detail,
+        };
+      }
+    }
+
+    this.data.settings.storageDir = targetDir;
+    this.ensureStorageDir();
+    this.save();
+    return {
+      ok: true,
+      partial: false,
+      switchedStorageDir: true,
+      movedCount,
+      errors: [],
+      oldDir,
+      targetDir,
+      remainingInOldDir: [],
+      storageDir: targetDir,
+      usedDesktopHiddenVault,
+      settings: this.getSettings(),
+    };
+  }
+
+  async ingestExternalFilesAsync(filePaths, tagId = null, modeOverride = null, opts = {}) {
+    const root = this.data.settings.storageDir;
+    this.ensureStorageDir();
+    const vault = this._getVault();
+    const action = modeOverride || this.data.settings.dropAction || 'move';
+    const destDir = this._targetDirForTag(tagId);
+    const replaceExistingShortcut = !!opts.replaceExistingShortcut;
+
+    const added = [];
+    const errors = [];
+
+    for (const rawPath of (filePaths || [])) {
+      if (!rawPath || typeof rawPath !== 'string') continue;
+      const src = path.resolve(rawPath);
+      if (!fs.existsSync(src)) {
+        errors.push({ path: src, error: '路径不存在' });
+        continue;
+      }
+      if (isSamePath(src, root) || isSamePath(src, destDir) || isSubPath(src, destDir)) {
+        errors.push({ path: src, error: '不能将保存目录自身拖入其中' });
+        continue;
+      }
+      if (isSubPath(root, src)) {
+        const existingRel = this._relKey(src);
+        const res = this.assignFileTag(existingRel, tagId);
+        if (res.ok) added.push({ relPath: res.relPath, existed: true });
+        continue;
+      }
+
+      let destPath = null;
+      try {
+        const baseName = path.basename(src);
+        const ext = path.extname(baseName).toLowerCase();
+        const exactDest = path.join(destDir, baseName);
+        let replacedExisting = false;
+
+        if (replaceExistingShortcut && SHORTCUT_EXTS.has(ext) && fs.existsSync(exactDest)) {
+          try {
+            if (!fs.statSync(exactDest).isDirectory()) {
+              destPath = exactDest;
+              replacedExisting = true;
+            }
+          } catch {}
+        }
+        if (!destPath) destPath = getUniquePath(destDir, baseName);
+
+        if (action === 'copy') {
+          safeCopySync(src, destPath);
+        } else if (replacedExisting) {
+          safeReplaceFileSync(src, destPath, {
+            onStageInit: (info) => this.recordPendingMoveRecovery({
+              kind: 'shortcut-replace',
+              originOp: 'shortcut-replace',
+              name: path.basename(src),
+              tagId: tagId || null,
+              sourceDir: info.sourceDir || src,
+              targetDir: info.targetDir || destPath,
+              stagingDir: info.stageDir,
+              newStagingPath: info.newStagingPath || null,
+              oldBackupPath: info.oldBackupPath || null,
+              quarantineDir: info.quarantineDir || null,
+              expectedOldSha256: info.expectedOldSha256 || null,
+              expectedNewSha256: info.expectedNewSha256 || null,
+              sourceIdentity: info.sourceIdentity || null,
+              phase: 'quarantine-init',
+            }),
+          });
+          this.removePendingMoveRecovery(getStagingDirForPair(src, destPath));
+        } else {
+          await safeMoveAsync(src, destPath, {
+            yieldEveryMs: 12,
+            signal: opts.signal,
+            onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+              kind: 'ingest', originOp: 'ingest', name: path.basename(src), tagId: tagId || null, sourceDir: src, targetDir: destPath, stagingDir: stageDir, phase: 'copy',
+            }),
+          });
+          this.removePendingMoveRecovery(getStagingDirForPair(src, destPath));
+        }
+
+        const relKey = this._relKey(destPath);
+        const prevMeta = replacedExisting ? (vault.files[relKey] || {}) : {};
+        vault.files[relKey] = {
+          ...prevMeta,
+          tagId: tagId || prevMeta.tagId || null,
+          addedAt: prevMeta.addedAt || Date.now(),
+          originPath: action === 'move' ? src : (prevMeta.originPath || null),
+        };
+        if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
+        added.push({ relPath: relKey, fullPath: destPath, action, replacedExisting });
+      } catch (err) {
+        const item = formatMoveErrorItem({ path: src, destPath: destPath || null }, err);
+        errors.push(item);
+        if (err?.committed && destPath && isSubPath(root, destPath) && fs.existsSync(destPath)) {
+          const relKey = this._relKey(destPath);
+          const prevMeta = vault.files[relKey] || {};
+          vault.files[relKey] = {
+            ...prevMeta,
+            tagId: tagId || prevMeta.tagId || null,
+            addedAt: prevMeta.addedAt || Date.now(),
+            originPath: action === 'move' ? src : (prevMeta.originPath || null),
+          };
+          if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
+        }
+        if (item.partial || item.stagingDir || item.quarantineDir || item.oldBackupPath || item.newStagingPath) {
+          const isShortcut = item.errorCode === 'SHORTCUT_REPLACE_COMMIT_FAILED' || !!(item.oldBackupPath || item.newStagingPath);
+          const originOp = isShortcut ? 'shortcut-replace' : 'ingest';
+          const errorState = item.errorCode === 'QUARANTINE_CLEANUP_BLOCKED'
+            ? 'quarantine-blocked'
+            : (item.errorCode === 'SRC_MODIFIED_DURING_MOVE' && item.quarantineDir && (!item.stagingDir || item.stage === 'commit') ? 'quarantine-conflict' : null);
+          try {
+            this.recordPendingMoveRecovery({
+              kind: originOp,
+              originOp,
+              errorState,
+              name: path.basename(src),
+              tagId: tagId || null,
+              sourceDir: item.sourceDir || src,
+              targetDir: item.targetDir || destPath || null,
+              stagingDir: item.stagingDir || item.newStagingPath || item.oldBackupPath || null,
+              oldBackupPath: item.oldBackupPath || null,
+              newStagingPath: item.newStagingPath || null,
+              expectedOldSha256: item.expectedOldSha256 || null,
+              expectedNewSha256: item.expectedNewSha256 || null,
+              sourceIdentity: err?.sourceIdentity || null,
+              committed: !!err?.committed,
+              sourcePreserved: !!err?.sourcePreserved,
+              oldBackupPreserved: !!err?.oldBackupPreserved,
+              oldRestored: !!item.oldRestored,
+              oldRestoreFailed: !!item.oldRestoreFailed,
+              quarantineDir: item.quarantineDir || null,
+              onlyInStaging: item.onlyInStaging,
+              remainingInSource: item.remainingInSource,
+              errorCode: item.errorCode,
+              error: item.error,
+            });
+          } catch (recErr) {
+            console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+          }
+        } else if (destPath) {
+          this.removePendingMoveRecovery(getStagingDirForPair(src, destPath));
+        }
+      }
+    }
+
+    this.save();
+    const hasPartial = (added.length > 0 && errors.length > 0) || errors.some(e => e.partial);
+    return { ok: errors.length === 0, partial: hasPartial, added, errors, action };
+  }
+
+  async restoreFileToOriginAsync(relPath, moveOpts = {}) {
+    const root = this.data.settings.storageDir;
+    const currentFull = path.join(root, ...String(relPath).split('/'));
+    const vault = this._getVault();
+    const meta = vault.files[relPath];
+    const targetDir = meta?.originPath ? path.dirname(meta.originPath) : this.desktopDir;
+    const desiredName = meta?.originPath ? path.basename(meta.originPath) : path.basename(currentFull);
+
+    if (!fs.existsSync(currentFull)) {
+      const pending = this._findPendingRecoveryForSource(currentFull, relPath, path.join(targetDir, desiredName));
+      if (pending && pending.stagingDir && fs.existsSync(pending.stagingDir)) {
+        try {
+          const resumedTo = await resumePendingStageAsync(pending.stagingDir, moveOpts);
+          delete vault.files[relPath];
+          this.save();
+          this.removePendingMoveRecovery(pending.opId || pending.stagingDir);
+          return { ok: true, restoredTo: resumedTo, resumedFromStaging: true };
+        } catch (rErr) {
+          return {
+            ok: false,
+            ...formatMoveErrorItem({ relPath, sourceDir: currentFull, targetDir: pending.targetDir || path.join(targetDir, desiredName), stagingDir: pending.stagingDir }, rErr),
+          };
+        }
+      }
+      return { ok: false, error: '文件不存在' };
+    }
+
+    if (meta?.systemIconKey && SYSTEM_DESKTOP_ICONS[meta.systemIconKey]) {
+      const def = SYSTEM_DESKTOP_ICONS[meta.systemIconKey];
+      try { fs.unlinkSync(currentFull); } catch {}
+      delete vault.files[relPath];
+      this.save();
+      return { ok: true, restoredSystemIconGuid: def.guid, restoredName: def.name };
+    }
+    let attemptedDest = path.join(targetDir, desiredName);
+    try {
+      fs.mkdirSync(targetDir, { recursive: true });
+      attemptedDest = getUniquePath(targetDir, desiredName);
+      await safeMoveAsync(currentFull, attemptedDest, {
+        yieldEveryMs: 12,
+        onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+          kind: 'restore', name: desiredName, relPath, sourceDir: currentFull, targetDir: attemptedDest, stagingDir: stageDir, phase: 'copy',
+        }),
+        ...moveOpts,
+      });
+      delete vault.files[relPath];
+      this.save();
+      this.removePendingMoveRecovery(getStagingDirForPair(currentFull, attemptedDest));
+      return { ok: true, restoredTo: attemptedDest };
+    } catch (err) {
+      const isCrossVolSourceOrPartialErr = !!(
+        err?.isCrossVolumeMoveError && (
+          err.partial ||
+          err.hadPartialCleanup ||
+          err.stage === 'source-cleanup' ||
+          err.stage === 'rollback' ||
+          err.stage === 'commit' ||
+          err.stage === 'post-commit-verify' ||
+          err.stage === 'verify' ||
+          err.sourceIntact === false ||
+          err.stagingDir ||
+          err.quarantineDir ||
+          (Array.isArray(err.onlyInStaging) && err.onlyInStaging.length > 0) ||
+          (Array.isArray(err.restoreFailed) && err.restoreFailed.length > 0) ||
+          (Array.isArray(err.conflicts) && err.conflicts.length > 0)
+        )
+      );
+      const canFallbackToDesktop =
+        !isSamePath(targetDir, this.desktopDir) &&
+        !isCrossVolSourceOrPartialErr &&
+        !err?.partial &&
+        err?.sourceIntact !== false &&
+        fs.existsSync(currentFull);
+
+      if (canFallbackToDesktop) {
+        try {
+          fs.mkdirSync(this.desktopDir, { recursive: true });
+          const fallbackDest = getUniquePath(this.desktopDir, desiredName);
+          await safeMoveAsync(currentFull, fallbackDest, {
+            yieldEveryMs: 12,
+            onStageInit: ({ stageDir }) => this.recordPendingMoveRecovery({
+              kind: 'restore', originOp: 'restore', name: desiredName, relPath, sourceDir: currentFull, targetDir: fallbackDest, stagingDir: stageDir, phase: 'copy',
+            }),
+            ...moveOpts,
+          });
+          delete vault.files[relPath];
+          this.save();
+          this.removePendingMoveRecovery(getStagingDirForPair(currentFull, fallbackDest));
+          return { ok: true, restoredTo: fallbackDest, usedDesktopFallback: true };
+        } catch (err2) {
+          return {
+            ok: false,
+            ...formatMoveErrorItem({ relPath, sourceDir: currentFull, targetDir: attemptedDest }, err2),
+          };
+        }
+      }
+      const outErr = formatMoveErrorItem({ relPath, sourceDir: currentFull, targetDir: attemptedDest }, err);
+      if (outErr.partial || outErr.stagingDir || outErr.quarantineDir) {
+        const errorState = outErr.errorCode === 'QUARANTINE_CLEANUP_BLOCKED'
+          ? 'quarantine-blocked'
+          : (outErr.errorCode === 'SRC_MODIFIED_DURING_MOVE' && outErr.quarantineDir && (!outErr.stagingDir || outErr.stage === 'commit') ? 'quarantine-conflict' : null);
+        try {
+          this.recordPendingMoveRecovery({
+            kind: 'restore',
+            originOp: 'restore',
+            errorState,
+            name: desiredName,
+            relPath,
+            sourceDir: currentFull,
+            targetDir: attemptedDest,
+            stagingDir: outErr.stagingDir || null,
+            quarantineDir: outErr.quarantineDir || null,
+            onlyInStaging: outErr.onlyInStaging,
+            remainingInSource: outErr.remainingInSource,
+            errorCode: outErr.errorCode,
+            error: outErr.error,
+          });
+        } catch (recErr) {
+          console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+        }
+      } else {
+        this.removePendingMoveRecovery(getStagingDirForPair(currentFull, attemptedDest));
+      }
+      return { ok: false, ...outErr };
+    }
+  }
+
+  async organizeDesktopFilesAsync({ filePaths = [], mode = 'auto', targetTagId = 'tag_red' } = {}) {
+    if (isSamePath(this.desktopDir, this.data.settings.storageDir)) {
+      return { ok: false, error: '当前保存目录就是桌面本身，请先在设置中指定一个独立的收纳保存目录。' };
+    }
+    const validIds = new Set(this.data.tags.map(t => t.id));
+    const fallbackTag = validIds.has(targetTagId) ? targetTagId : (this.data.tags[0]?.id || null);
+    const publicDesktop = this.getPublicDesktopDir();
+    const vault = this._getVault();
+    let movedCount = 0;
+    const errors = [];
+    const pendingAdminRemovals = [];
+
+    for (const fullPath of filePaths) {
+      if (!fs.existsSync(fullPath)) continue;
+      let chosenTag = fallbackTag;
+      if (mode === 'auto') {
+        let isDir = false;
+        try { isDir = fs.statSync(fullPath).isDirectory(); } catch {}
+        chosenTag = this.resolveAutoTagForFile(fullPath, isDir, fallbackTag);
+      }
+
+      const isFromPublic = !!(publicDesktop && isSubPath(publicDesktop, fullPath));
+      if (isFromPublic) {
+        const copyRes = await this.ingestExternalFilesAsync([fullPath], chosenTag, 'copy', { replaceExistingShortcut: true });
+        if (copyRes.added?.length) {
+          const addedRel = copyRes.added[0].relPath;
+          const vaultFullPath = copyRes.added[0].fullPath;
+          if (addedRel && vault.files[addedRel]) {
+            vault.files[addedRel].originPath = fullPath;
+          }
+          movedCount += copyRes.added.length;
+          pendingAdminRemovals.push({
+            fullPath,
+            name: path.basename(fullPath),
+            vaultRelPath: addedRel,
+            vaultFullPath,
+            digest: computePathDigestSummary(vaultFullPath),
+          });
+          continue;
+        }
+        if (copyRes.errors?.length) errors.push(...copyRes.errors);
+        continue;
+      }
+
+      const res = await this.ingestExternalFilesAsync([fullPath], chosenTag, 'move', { replaceExistingShortcut: true });
+      if (res.added?.length) {
+        movedCount += res.added.length;
+        continue;
+      }
+      if (res.errors?.length) errors.push(...res.errors);
+    }
+
+    if (pendingAdminRemovals.length) this.save();
+    return {
+      ok: errors.length === 0,
+      partial: (movedCount > 0 && errors.length > 0) || errors.some(e => e.partial),
+      movedCount,
+      errors,
+      pendingAdminRemovals,
+    };
+  }
+
+  /**
+   * Item E: Pre-UAC verification — re-hash both Public Desktop original and vault copy before
+   * authorizing removal to Recycle Bin. Missing, changed, or outside-boundary items are reported
+   * explicitly and NEVER silently dropped or miscounted as removed!
+   */
+  verifyPublicDesktopCopiedItems(rawItems) {
+    const publicDesktop = this.getPublicDesktopDir();
+    const verified = [];
+    const missingPaths = [];
+    const skippedChanged = [];
+    const seen = new Set();
+
+    for (const raw of (rawItems || [])) {
+      const item = typeof raw === 'string' ? { fullPath: raw, name: path.basename(raw) } : raw;
+      if (!item || !item.fullPath) continue;
+      const absPub = path.resolve(item.fullPath);
+      const key = normalizeDirKey(absPub);
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      if (!publicDesktop || !isSubPath(publicDesktop, absPub)) {
+        skippedChanged.push({ ...item, fullPath: absPub, reason: 'outside-public-desktop' });
+        continue;
+      }
+      if (!fs.existsSync(absPub)) {
+        missingPaths.push({ ...item, fullPath: absPub, reason: 'already-missing' });
+        continue;
+      }
+
+      let vaultFull = item.vaultFullPath;
+      if (!vaultFull && item.vaultRelPath) {
+        vaultFull = path.join(this.data.settings.storageDir, ...String(item.vaultRelPath).split('/'));
+      }
+      if (!vaultFull || !fs.existsSync(vaultFull)) {
+        skippedChanged.push({ ...item, fullPath: absPub, reason: 'vault-copy-missing' });
+        continue;
+      }
+
+      const pubStat = fs.lstatSync(absPub);
+      if (pubStat.isSymbolicLink()) {
+        skippedChanged.push({ ...item, fullPath: absPub, reason: 'reparse-point-skipped' });
+        continue;
+      }
+      const pubDigest = computePathDigestSummary(absPub);
+      const vaultDigest = computePathDigestSummary(vaultFull);
+      if (pubDigest === 'REPARSE_SKIPPED' || vaultDigest === 'REPARSE_SKIPPED') {
+        skippedChanged.push({ ...item, fullPath: absPub, reason: 'reparse-point-skipped' });
+        continue;
+      }
+      if (!pubDigest || !vaultDigest || pubDigest !== vaultDigest) {
+        skippedChanged.push({ ...item, fullPath: absPub, reason: 'content-changed-after-copy', pubDigest, vaultDigest });
+        continue;
+      }
+      if (item.digest && pubDigest !== item.digest) {
+        skippedChanged.push({ ...item, fullPath: absPub, reason: 'digest-drifted', expectedDigest: item.digest, pubDigest });
+        continue;
+      }
+      verified.push({
+        ...item,
+        fullPath: absPub,
+        vaultFullPath: vaultFull,
+        digest: pubDigest,
+        isDir: pubStat.isDirectory() && !pubStat.isSymbolicLink(),
+        isSymlink: pubStat.isSymbolicLink(),
+      });
+    }
+
+    return { verified, missingPaths, skippedChanged };
+  }
+
+  // ===========================================================================
+  // Persistent Cross-Volume Move Recovery Index (Items C, D, F — survives offline & 51+ tasks!)
+  // ===========================================================================
+  _recoveryIndexPath() {
+    return path.join(this.userDataDir, 'move-recovery-index.json');
+  }
+
+  _loadRecoveryIndex(opts = {}) {
+    const strict = !!(opts && opts.strict);
+    const p = this._recoveryIndexPath();
+    let rawText;
+    try {
+      rawText = fs.readFileSync(p, 'utf8');
+    } catch (readErr) {
+      if (readErr && readErr.code === 'ENOENT') {
+        return [];
+      }
+      if (strict) {
+        const err = new Error(`无法读取恢复索引文件（${readErr?.code || 'READ_FAILED'}）：${readErr?.message || readErr}`);
+        err.code = readErr?.code || 'RECOVERY_INDEX_READ_FAILED';
+        err.cause = readErr;
+        throw err;
+      }
+      return [];
+    }
+    try {
+      const arr = JSON.parse(rawText);
+      if (!Array.isArray(arr)) {
+        const err = new Error('恢复索引文件格式无效（非数组），已拒绝覆盖旧记录');
+        err.code = 'RECOVERY_INDEX_CORRUPT';
+        throw err;
+      }
+      return arr;
+    } catch (parseErr) {
+      if (strict) {
+        const err = new Error(`恢复索引文件已损坏，已拒绝覆盖旧记录：${parseErr?.message || parseErr}`);
+        err.code = parseErr?.code || 'RECOVERY_INDEX_CORRUPT';
+        err.cause = parseErr;
+        throw err;
+      }
+      return [];
+    }
+  }
+
+  _saveRecoveryIndex(list, opts = {}) {
+    const strict = !!(opts && opts.strict);
+    const p = this._recoveryIndexPath();
+    const tmp = `${p}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.mkdirSync(this.userDataDir, { recursive: true });
+      fs.writeFileSync(tmp, JSON.stringify(list, null, 2), 'utf8');
+      fs.renameSync(tmp, p);
+      return true;
+    } catch (err) {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+      console.error('[DeskTagStorage] saveRecoveryIndex failed:', err);
+      if (strict) {
+        const wErr = new Error(`无法原子保存恢复索引文件（${err?.code || 'WRITE_FAILED'}）：${err?.message || err}`);
+        wErr.code = err?.code || 'RECOVERY_INDEX_WRITE_FAILED';
+        wErr.cause = err;
+        throw wErr;
+      }
+      return false;
+    }
+  }
+
+  recordPendingMoveRecovery(entry) {
+    // Item 3: Accept stagingDir, quarantineDir, newStagingPath, or oldBackupPath (supports quarantine-only records!)
+    // Also allow updating an existing record by opId or a committed record with sourceDir/targetDir even after staging paths are cleared.
+    const anchor = entry && (entry.stagingDir || entry.quarantineDir || entry.newStagingPath || entry.oldBackupPath);
+    const hasOpId = !!(entry && typeof entry.opId === 'string' && entry.opId.trim());
+    const hasCommittedPaths = !!(entry && entry.committed && (entry.sourceDir || entry.targetDir));
+    if (!entry || (!anchor && !hasOpId && !hasCommittedPaths)) return null;
+    const list = this._loadRecoveryIndex({ strict: true });
+    let existingIdx = hasOpId ? list.findIndex(r => r && r.opId === entry.opId) : -1;
+    if (existingIdx < 0 && anchor) {
+      const anchorKey = normalizeDirKey(anchor);
+      existingIdx = list.findIndex(r => {
+        if (!r) return false;
+        const ra = r.stagingDir || r.quarantineDir || r.newStagingPath || r.oldBackupPath;
+        return !!(ra && normalizeDirKey(ra) === anchorKey);
+      });
+    }
+    if (existingIdx < 0 && !anchor && !hasCommittedPaths) return null;
+    const opId = existingIdx >= 0
+      ? list[existingIdx].opId
+      : (hasOpId ? entry.opId : `mr_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`);
+    const rec = {
+      ...(existingIdx >= 0 ? list[existingIdx] : {}),
+      ...entry,
+      stagingDir: entry.stagingDir !== undefined ? entry.stagingDir : (existingIdx >= 0 ? list[existingIdx].stagingDir : null),
+      quarantineDir: entry.quarantineDir !== undefined ? entry.quarantineDir : (existingIdx >= 0 ? list[existingIdx].quarantineDir : null),
+      opId,
+      status: entry.status || 'pending',
+      dismissed: false,
+      updatedAt: Date.now(),
+      createdAt: existingIdx >= 0 ? list[existingIdx].createdAt : Date.now(),
+    };
+    if (existingIdx >= 0) list[existingIdx] = rec;
+    else list.unshift(rec);
+    // Item C: NEVER truncate unresolved pending tasks (preserve 51+ tasks intact!).
+    const unresolved = list.filter(r => r && !r.dismissed && r.status !== 'completed');
+    const dismissed = list.filter(r => r && (r.dismissed || r.status === 'completed')).slice(0, 100);
+    this._saveRecoveryIndex([...unresolved, ...dismissed], { strict: true });
+    return rec;
+  }
+
+  removePendingMoveRecovery(opIdOrAnchor) {
+    if (!opIdOrAnchor) return;
+    const key = normalizeDirKey(opIdOrAnchor);
+    try {
+      const list = this._loadRecoveryIndex({ strict: true });
+      const next = list.filter(r => {
+        if (!r) return false;
+        if (r.opId === opIdOrAnchor) return false;
+        if (r.stagingDir && normalizeDirKey(r.stagingDir) === key) return false;
+        if (r.quarantineDir && normalizeDirKey(r.quarantineDir) === key) return false;
+        return true;
+      });
+      if (next.length !== list.length) this._saveRecoveryIndex(next, { strict: true });
+    } catch (err) {
+      console.error('[DeskTagStorage] removePendingMoveRecovery skipped due to index error:', err);
+    }
+  }
+
+  dismissPendingMoveRecovery(opId) {
+    try {
+      const list = this._loadRecoveryIndex({ strict: true });
+      let changed = false;
+      for (const r of list) {
+        if (r && r.opId === opId) {
+          r.dismissed = true;
+          r.status = 'dismissed';
+          r.updatedAt = Date.now();
+          changed = true;
+        }
+      }
+      if (changed) this._saveRecoveryIndex(list, { strict: true });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err), errorCode: err?.code || 'RECOVERY_INDEX_WRITE_FAILED' };
+    }
+  }
+
+  _discoverOrphanedStagingRecords(fsImpl, existingList, extraScanDirs = []) {
+    const knownStages = new Set(
+      (existingList || [])
+        .map(r => r && r.stagingDir ? normalizeDirKey(r.stagingDir) : null)
+        .filter(Boolean)
+    );
+    const scanRoots = new Set();
+    const addRoot = d => { if (d && typeof d === 'string') scanRoots.add(path.resolve(d)); };
+    addRoot(this.data.settings?.storageDir);
+    addRoot(this.desktopDir);
+    if (this.data.settings?.organizeBySubfolders && this.data.settings?.storageDir) {
+      for (const tag of (this.data.tags || [])) {
+        addRoot(path.join(this.data.settings.storageDir, sanitizeFolderName(tag.name)));
+      }
+    }
+    const vault = this._getVault();
+    for (const meta of Object.values(vault.files || {})) {
+      if (meta && meta.originPath) addRoot(path.dirname(meta.originPath));
+    }
+    for (const lf of (this.data.linkedFolders || [])) {
+      if (lf && lf.dirPath) addRoot(lf.dirPath);
+    }
+    for (const d of (extraScanDirs || [])) addRoot(d);
+
+    const discovered = [];
+    for (const dir of scanRoots) {
+      try {
+        if (!fsImpl.existsSync(dir)) continue;
+        const entries = fsImpl.readdirSync(dir);
+        for (const name of entries) {
+          if (!name || !name.startsWith(STAGE_PREFIX)) continue;
+          const stgFull = path.join(dir, name);
+          const key = normalizeDirKey(stgFull);
+          if (knownStages.has(key)) continue;
+          const meta = readStageMeta(fsImpl, stgFull);
+          if (!meta || !meta.sourceDir || !meta.targetDir) continue;
+          knownStages.add(key);
+          const opId = `mr_disc_${crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
+          const isShortcut = meta.kind === 'shortcut-replace';
+          discovered.push({
+            opId,
+            kind: isShortcut ? 'shortcut-replace' : 'discovered',
+            originOp: isShortcut ? 'shortcut-replace' : 'discovered',
+            errorState: meta.phase === 'quarantine-pending' ? 'quarantine-conflict' : null,
+            name: path.basename(meta.targetDir || meta.sourceDir),
+            sourceDir: meta.sourceDir,
+            targetDir: meta.targetDir,
+            stagingDir: stgFull,
+            newStagingPath: meta.newStagingPath || null,
+            oldBackupPath: meta.oldBackupPath || null,
+            expectedOldSha256: meta.expectedOldSha256 || null,
+            expectedNewSha256: meta.expectedNewSha256 || null,
+            quarantineDir: meta.quarantineDir || null,
+            phase: meta.phase || 'partial',
+            status: 'pending',
+            dismissed: false,
+            autoDiscovered: true,
+            createdAt: meta.startedAt || Date.now(),
+            updatedAt: meta.updatedAt || Date.now(),
+          });
+        }
+      } catch {}
+    }
+    return discovered;
+  }
+
+  _findPendingRecoveryForSource(sourceFull, relPath, expectedTarget) {
+    const list = this._loadRecoveryIndex();
+    const srcKey = normalizeDirKey(sourceFull);
+    for (const r of list) {
+      if (!r || !r.stagingDir) continue;
+      if ((r.sourceDir && normalizeDirKey(r.sourceDir) === srcKey) || (relPath && r.relPath === relPath)) {
+        if (fs.existsSync(r.stagingDir)) return r;
+      }
+    }
+    if (expectedTarget) {
+      const stageDir = getStagingDirForPair(sourceFull, expectedTarget);
+      if (fs.existsSync(stageDir) && readStageMeta(fs, stageDir)) {
+        return { opId: null, sourceDir: sourceFull, targetDir: expectedTarget, stagingDir: stageDir };
+      }
+    }
+    return null;
+  }
+
+  listPendingMoveRecoveries(opts = {}) {
+    const fsImpl = opts.fs || fs;
+    const savedList = this._loadRecoveryIndex();
+    const discovered = this._discoverOrphanedStagingRecords(fsImpl, savedList, opts.extraScanDirs);
+    const list = [...savedList, ...discovered];
+    const active = [];
+
+    // Item C + Items 3/4/5: NEVER auto-prune offline records; verify digests & reachability of ALL 4 locations!
+    for (const r of list) {
+      if (!r || r.dismissed || r.status === 'completed') continue;
+      const sourceExists = !!(r.sourceDir && fsImpl.existsSync(r.sourceDir));
+      const targetExists = !!(r.targetDir && fsImpl.existsSync(r.targetDir));
+
+      if (r.kind === 'shortcut-replace' || r.originOp === 'shortcut-replace') {
+        const oldBackupExists = !!(r.oldBackupPath && fsImpl.existsSync(r.oldBackupPath));
+        const newStagingExists = !!(r.newStagingPath && fsImpl.existsSync(r.newStagingPath));
+        const stagingExists = oldBackupExists || newStagingExists;
+        // Strictly require valid 64-hex SHA-256 digests; missing/invalid digest is NEVER verified!
+        let oldBackupVerified = false;
+        let newStagingVerified = false;
+        const hasValidOldDigest = isValidSha256Hex(r.expectedOldSha256);
+        const hasValidNewDigest = isValidSha256Hex(r.expectedNewSha256);
+        const corruptedInStaging = [];
+        if (oldBackupExists) {
+          if (hasValidOldDigest) {
+            try {
+              const h = computeFileSha256Sync(r.oldBackupPath, fsImpl);
+              oldBackupVerified = h.sha256 === r.expectedOldSha256;
+              if (!oldBackupVerified) corruptedInStaging.push({ rel: path.basename(r.oldBackupPath), expectedSha256: r.expectedOldSha256, actualSha256: h.sha256 });
+            } catch { oldBackupVerified = false; }
+          } else {
+            oldBackupVerified = false;
+          }
+        }
+        if (newStagingExists) {
+          if (hasValidNewDigest) {
+            try {
+              const h = computeFileSha256Sync(r.newStagingPath, fsImpl);
+              newStagingVerified = h.sha256 === r.expectedNewSha256;
+              if (!newStagingVerified) corruptedInStaging.push({ rel: path.basename(r.newStagingPath), expectedSha256: r.expectedNewSha256, actualSha256: h.sha256 });
+            } catch { newStagingVerified = false; }
+          } else {
+            newStagingVerified = false;
+          }
+        }
+        const isCleanupPending = !!r.committed;
+        const verifiedComplete = !isCleanupPending && stagingExists && (!oldBackupExists || oldBackupVerified) && (!newStagingExists || newStagingVerified);
+        const canCommitDirectly = !isCleanupPending && !targetExists && newStagingExists && newStagingVerified;
+        const canRestoreOld = !isCleanupPending && !targetExists && oldBackupExists && oldBackupVerified;
+        const hasCorrupted = corruptedInStaging.length > 0;
+        const statusState = isCleanupPending
+          ? 'cleanup-pending'
+          : !stagingExists
+            ? 'offline'
+            : targetExists
+              ? 'target-occupied'
+              : hasCorrupted
+                ? 'corrupted'
+                : !verifiedComplete
+                  ? 'unverified'
+                  : 'shortcut-ready';
+        active.push({
+          ...r,
+          sourceExists,
+          targetExists,
+          stagingExists,
+          oldBackupExists,
+          newStagingExists,
+          oldBackupVerified,
+          newStagingVerified,
+          reachability: isCleanupPending ? ((sourceExists || targetExists || stagingExists) ? 'online' : 'offline') : (stagingExists ? 'online' : 'offline'),
+          quarantineReachability: 'none',
+          verifiedComplete,
+          canCommitDirectly,
+          canRestoreOld,
+          statusState,
+          payloadDir: null,
+          phase: isCleanupPending ? 'cleanup-pending' : (stagingExists ? 'shortcut-replace-pending' : 'offline'),
+          verifiedInStaging: newStagingExists && newStagingVerified ? [r.name || path.basename(r.targetDir || '')] : [],
+          onlyInStaging: !sourceExists && newStagingExists && newStagingVerified ? [r.name || path.basename(r.targetDir || '')] : [],
+          missingInStaging: [],
+          corruptedInStaging,
+        });
+        continue;
+      }
+
+      const stagingExists = !!(r.stagingDir && fsImpl.existsSync(r.stagingDir));
+      const meta = stagingExists ? readStageMeta(fsImpl, r.stagingDir) : null;
+      const qDir = meta?.quarantineDir || r.quarantineDir || null;
+      const qFiles = Array.isArray(meta?.quarantinedFiles) ? meta.quarantinedFiles : [];
+      const quarantineExpected = !!(qDir && (qFiles.length > 0 || r.quarantineDir));
+      const quarantineExists = !!(qDir && fsImpl.existsSync(qDir));
+      const quarantineReachability = !quarantineExpected ? 'none' : (quarantineExists ? 'online' : 'offline');
+
+      // Quarantine-only record (target committed, staging cleaned, only quarantineDir remains!)
+      if (!r.stagingDir && qDir) {
+        const isBlocked = r.kind === 'quarantine-blocked' || r.errorCode === 'QUARANTINE_CLEANUP_BLOCKED';
+        active.push({
+          ...r,
+          sourceExists,
+          targetExists,
+          stagingExists: false,
+          quarantineDir: qDir,
+          quarantineExists,
+          reachability: quarantineExists ? 'online' : 'offline',
+          quarantineReachability,
+          verifiedComplete: false,
+          canCommitDirectly: false,
+          statusState: !quarantineExists ? 'quarantine-offline' : (isBlocked ? 'quarantine-blocked' : 'quarantine-conflict'),
+          payloadDir: null,
+          phase: 'quarantine-pending',
+          verifiedInStaging: [],
+          onlyInStaging: [],
+          missingInStaging: [],
+          corruptedInStaging: [],
+        });
+        continue;
+      }
+
+      if (!stagingExists) {
+        active.push({
+          ...r,
+          sourceExists,
+          targetExists,
+          stagingExists: false,
+          quarantineDir: qDir,
+          quarantineExists,
+          reachability: 'offline',
+          quarantineReachability,
+          verifiedComplete: false,
+          canCommitDirectly: false,
+          statusState: 'offline',
+          payloadDir: r.stagingDir ? getPayloadDir(r.stagingDir) : null,
+          phase: 'offline',
+          verifiedInStaging: [],
+          onlyInStaging: [],
+          missingInStaging: [],
+          corruptedInStaging: [],
+        });
+        continue;
+      }
+
+      const phase = meta?.phase || r.phase || 'partial';
+      if (phase === 'quarantine-pending') {
+        const isBlocked = r.kind === 'quarantine-blocked' || r.errorCode === 'QUARANTINE_CLEANUP_BLOCKED' || (Array.isArray(meta?.failedEntries) && meta.failedEntries.length > 0 && !(Array.isArray(meta?.conflicts) && meta.conflicts.length > 0));
+        active.push({
+          ...r,
+          sourceExists,
+          targetExists,
+          stagingExists: true,
+          quarantineDir: qDir,
+          quarantineExists,
+          reachability: quarantineExists ? 'online' : 'offline',
+          quarantineReachability,
+          verifiedComplete: false,
+          canCommitDirectly: false,
+          statusState: !quarantineExists ? 'quarantine-offline' : (isBlocked ? 'quarantine-blocked' : 'quarantine-conflict'),
+          payloadDir: getPayloadDir(r.stagingDir),
+          phase,
+          verifiedInStaging: [],
+          onlyInStaging: [],
+          missingInStaging: [],
+          corruptedInStaging: [],
+        });
+        continue;
+      }
+
+      const check = verifyStagingCompletenessSync(r.stagingDir, fsImpl);
+      const verifiedComplete = !!(check.ok || check.complete);
+      const verifiedInStaging = Array.isArray(check.presentVerified) ? check.presentVerified : [];
+      // Item 5: onlyInStaging strictly lists files absent from BOTH sourceDir AND quarantineDir!
+      const qRelPresent = new Set(
+        qFiles.filter(q => q && q.qPath && fsImpl.existsSync(q.qPath)).map(q => q.rel)
+      );
+      const onlyInStaging = quarantineReachability === 'offline'
+        ? []
+        : verifiedInStaging.filter(rel => {
+            if (qRelPresent.has(rel)) return false;
+            if (sourceExists && r.sourceDir) {
+              const srcItem = meta?.kind === 'file' ? r.sourceDir : path.join(r.sourceDir, ...rel.split('/'));
+              if (fsImpl.existsSync(srcItem)) return false;
+            }
+            return true;
+          });
+
+      // Item 5 + Item 3: NEVER claim canCommitDirectly when targetExists OR quarantineReachability==='offline' OR post-commit-mismatch!
+      const canCommitDirectly =
+        !sourceExists &&
+        !targetExists &&
+        verifiedComplete &&
+        quarantineReachability !== 'offline' &&
+        phase !== 'post-commit-mismatch';
+
+      const hasCorruptedOrMissing = (Array.isArray(check.corrupted) && check.corrupted.length > 0) || (Array.isArray(check.missing) && check.missing.length > 0);
+      let statusState = 'partial';
+      if (quarantineReachability === 'offline') statusState = 'quarantine-offline';
+      else if (phase === 'post-commit-mismatch' || hasCorruptedOrMissing) statusState = 'corrupted';
+      else if (targetExists) statusState = 'target-occupied';
+      else if (!verifiedComplete) statusState = 'unverified';
+      else if (canCommitDirectly) statusState = 'ready-commit';
+
+      active.push({
+        ...r,
+        sourceExists,
+        targetExists,
+        stagingExists: true,
+        quarantineDir: qDir,
+        quarantineExists,
+        reachability: 'online',
+        quarantineReachability,
+        verifiedComplete,
+        canCommitDirectly,
+        statusState,
+        payloadDir: getPayloadDir(r.stagingDir),
+        phase,
+        verifiedInStaging,
+        onlyInStaging,
+        missingInStaging: Array.isArray(check.missing) ? check.missing : [],
+        corruptedInStaging: Array.isArray(check.corrupted) ? check.corrupted : [],
+      });
+    }
+    return active;
+  }
+
+  async retryPendingMoveRecoveryAsync(opId, opts = {}) {
+    const fsImpl = opts.fs || fs;
+    const mode = opts.mode || 'commit-new';
+    const savedList = this._loadRecoveryIndex();
+    let rec = savedList.find(r => r && r.opId === opId);
+    if (!rec) {
+      const discovered = this._discoverOrphanedStagingRecords(fsImpl, savedList, opts.extraScanDirs);
+      rec = discovered.find(r => r && r.opId === opId);
+    }
+    if (!rec) {
+      return { ok: false, errorCode: 'RECOVERY_NOT_FOUND' };
+    }
+
+    if (rec.kind === 'shortcut-replace' || rec.originOp === 'shortcut-replace') {
+      if (rec.committed) {
+        return {
+          ok: false,
+          partial: true,
+          committed: true,
+          statusState: 'cleanup-pending',
+          errorCode: rec.errorCode || 'SRC_MODIFIED_DURING_MOVE',
+          error: rec.error || '快捷方式已恢复至目标，但仍有源路径或旧备份未安全清理，已保留恢复记录供核对',
+          opId,
+          sourceDir: rec.sourceDir,
+          targetDir: rec.targetDir,
+          oldBackupPath: rec.oldBackupPath || null,
+          newStagingPath: rec.newStagingPath || null,
+          sourcePreserved: !!rec.sourcePreserved,
+          oldBackupPreserved: !!rec.oldBackupPreserved,
+        };
+      }
+      const needPath = mode === 'restore-old' ? rec.oldBackupPath : (rec.newStagingPath || rec.stagingDir);
+      if (!needPath || !fsImpl.existsSync(needPath)) {
+        return {
+          ok: false,
+          unreachable: true,
+          errorCode: 'RECOVERY_VOLUME_OFFLINE',
+          opId,
+          sourceDir: rec.sourceDir,
+          targetDir: rec.targetDir,
+          oldBackupPath: rec.oldBackupPath,
+          newStagingPath: rec.newStagingPath,
+        };
+      }
+      try {
+        const res = recoverShortcutReplaceSync(rec, { mode, fs: fsImpl });
+        if (mode === 'commit-new' && res && res.dest && isSubPath(this.data.settings.storageDir, res.dest)) {
+          const vault = this._getVault();
+          const relKey = this._relKey(res.dest);
+          vault.files[relKey] = {
+            ...(vault.files[relKey] || {}),
+            tagId: rec.tagId || vault.files[relKey]?.tagId || null,
+            addedAt: vault.files[relKey]?.addedAt || Date.now(),
+            originPath: rec.sourceDir || null,
+          };
+          if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
+          this.save();
+        }
+        if (res && res.ok && !res.partial) {
+          this.removePendingMoveRecovery(opId);
+          return { ok: true, committedPath: res.dest, mode: res.mode, rec };
+        }
+        this.recordPendingMoveRecovery({
+          ...rec,
+          committed: !!(res && res.dest),
+          errorCode: res?.code || 'SHORTCUT_CLEANUP_INCOMPLETE',
+          error: res?.error || '快捷方式恢复未完全完成，已保留恢复记录供核对',
+        });
+        return { ok: false, partial: true, opId, committedPath: res?.dest || null, mode: res?.mode || mode, rec };
+      } catch (err) {
+        if (mode === 'commit-new' && err?.committed && rec.targetDir && isSubPath(this.data.settings.storageDir, rec.targetDir) && fsImpl.existsSync(rec.targetDir)) {
+          const vault = this._getVault();
+          const relKey = this._relKey(rec.targetDir);
+          vault.files[relKey] = {
+            ...(vault.files[relKey] || {}),
+            tagId: rec.tagId || vault.files[relKey]?.tagId || null,
+            addedAt: vault.files[relKey]?.addedAt || Date.now(),
+            originPath: rec.sourceDir || null,
+          };
+          if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
+          this.save();
+        }
+        const outErr = formatMoveErrorItem({ opId, sourceDir: rec.sourceDir, targetDir: rec.targetDir, stagingDir: rec.stagingDir }, err);
+        try {
+          this.recordPendingMoveRecovery({
+            ...rec,
+            oldBackupPath: err?.oldBackupPath !== undefined ? err.oldBackupPath : (rec.oldBackupPath && fsImpl.existsSync(rec.oldBackupPath) ? rec.oldBackupPath : null),
+            newStagingPath: err?.newStagingPath !== undefined ? err.newStagingPath : (rec.newStagingPath && fsImpl.existsSync(rec.newStagingPath) ? rec.newStagingPath : null),
+            committed: !!(err?.committed || rec.committed),
+            sourcePreserved: !!(err?.sourcePreserved || rec.sourcePreserved),
+            oldBackupPreserved: !!(err?.oldBackupPreserved || rec.oldBackupPreserved),
+            errorCode: outErr.errorCode,
+            error: outErr.error,
+          });
+        } catch (recErr) {
+          console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+        }
+        return {
+          ok: false,
+          committed: !!err?.committed,
+          sourcePreserved: !!err?.sourcePreserved,
+          oldBackupPreserved: !!err?.oldBackupPreserved,
+          ...outErr,
+        };
+      }
+    }
+
+    // Quarantine-only record without stagingDir: surface accurate conflict/blocked code without deleting!
+    if (!rec.stagingDir && rec.quarantineDir) {
+      if (!fsImpl.existsSync(rec.quarantineDir)) {
+        return { ok: false, unreachable: true, errorCode: 'QUARANTINE_VOLUME_OFFLINE', opId, quarantineDir: rec.quarantineDir };
+      }
+      const isBlocked = rec.kind === 'quarantine-blocked' || rec.errorCode === 'QUARANTINE_CLEANUP_BLOCKED';
+      return {
+        ok: false,
+        errorCode: isBlocked ? 'QUARANTINE_CLEANUP_BLOCKED' : 'SRC_MODIFIED_DURING_MOVE',
+        opId,
+        quarantineDir: rec.quarantineDir,
+        sourceDir: rec.sourceDir,
+        targetDir: rec.targetDir,
+      };
+    }
+
+    if (!rec.stagingDir || !fsImpl.existsSync(rec.stagingDir)) {
+      return {
+        ok: false,
+        unreachable: true,
+        errorCode: 'RECOVERY_VOLUME_OFFLINE',
+        opId,
+        sourceDir: rec.sourceDir,
+        targetDir: rec.targetDir,
+        stagingDir: rec.stagingDir,
+      };
+    }
+
+    try {
+      const committedPath = await resumePendingStageAsync(rec.stagingDir, { yieldEveryMs: 12, fs: fsImpl });
+      const vault = this._getVault();
+      const op = rec.originOp || rec.kind;
+      if (op === 'restore' && rec.relPath && vault.files[rec.relPath]) {
+        delete vault.files[rec.relPath];
+        this.save();
+      } else if (op === 'ingest' && committedPath && isSubPath(this.data.settings.storageDir, committedPath)) {
+        const relKey = this._relKey(committedPath);
+        vault.files[relKey] = {
+          ...(vault.files[relKey] || {}),
+          tagId: rec.tagId || vault.files[relKey]?.tagId || null,
+          addedAt: Date.now(),
+          originPath: rec.sourceDir || null,
+        };
+        if (!vault.files[relKey].tagId) delete vault.files[relKey].tagId;
+        this.save();
+      } else if (op === 'migrate' && rec.oldDir && rec.newDir && rec.name) {
+        const oldKey = normalizeDirKey(rec.oldDir);
+        const newKey = normalizeDirKey(rec.newDir);
+        const oldFiles = this.data.vaults[oldKey]?.files || {};
+        const newFiles = (this.data.vaults[newKey] = this.data.vaults[newKey] || { files: {} }).files;
+        const finalName = path.basename(committedPath);
+        if (oldFiles[rec.name]) { newFiles[finalName] = oldFiles[rec.name]; delete oldFiles[rec.name]; }
+        const oldPrefix = rec.name + '/';
+        const newPrefix = finalName + '/';
+        for (const [k, v] of Object.entries(oldFiles)) {
+          if (k.startsWith(oldPrefix)) { newFiles[newPrefix + k.slice(oldPrefix.length)] = v; delete oldFiles[k]; }
+        }
+        this.save();
+      }
+      this.removePendingMoveRecovery(opId);
+      if (rec.stagingDir) this.removePendingMoveRecovery(rec.stagingDir);
+      return { ok: true, committedPath, rec };
+    } catch (err) {
+      const outErr = formatMoveErrorItem({ opId, sourceDir: rec.sourceDir, targetDir: rec.targetDir, stagingDir: rec.stagingDir }, err);
+      try {
+        this.recordPendingMoveRecovery({
+          ...rec,
+          onlyInStaging: outErr.onlyInStaging,
+          remainingInSource: outErr.remainingInSource,
+          quarantineDir: outErr.quarantineDir || rec.quarantineDir || null,
+          errorCode: outErr.errorCode,
+          error: outErr.error,
+        });
+      } catch (recErr) {
+        console.error('[DeskTagStorage] recordPendingMoveRecovery failed:', recErr);
+      }
+      return { ok: false, ...outErr };
+    }
+  }
+}
+
+/**
+ * Item E: Build elevated PowerShell 5.1 script that re-verifies boundary, existence, object type,
+ * and SHA-256 digest (both expectedDigest and live vault copy) IMMEDIATELY BEFORE sending any
+ * Public Desktop original to Recycle Bin — closing the UAC-wait TOCTOU window!
+ */
+function buildPublicDesktopCleanupPs1({ publicDesktopDir, manifestJsonPath, resultJsonPath }) {
+  const esc = s => String(s || '').replace(/'/g, "''");
+  return [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName Microsoft.VisualBasic',
+    `$pubRoot = [IO.Path]::GetFullPath('${esc(publicDesktopDir)}').TrimEnd('\\') + '\\'`,
+    `$manifestPath = '${esc(manifestJsonPath)}'`,
+    `$resultPath = '${esc(resultJsonPath)}'`,
+    'function Get-Sha256Hex([string]$filePath) {',
+    '  $sha = [System.Security.Cryptography.SHA256]::Create()',
+    '  $fs = [System.IO.File]::OpenRead($filePath)',
+    '  try {',
+    '    $bytes = $sha.ComputeHash($fs)',
+    '    return ([System.BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant())',
+    '  } finally {',
+    '    $fs.Dispose()',
+    '    $sha.Dispose()',
+    '  }',
+    '}',
+    'function Get-PathDigest([string]$target) {',
+    '  if (-not (Test-Path -LiteralPath $target)) { return $null }',
+    '  $it = Get-Item -LiteralPath $target -Force',
+    '  if (($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {',
+    '    return "REPARSE_SKIPPED"',
+    '  }',
+    '  if (-not $it.PSIsContainer) {',
+    '    $h = Get-Sha256Hex $target',
+    '    return ("FILE:{0}:{1}" -f $it.Length, $h)',
+    '  }',
+    '  $lines = New-Object System.Collections.ArrayList',
+    '  function Walk-Dir([string]$cur, [string]$rel) {',
+    '    $children = @(Get-ChildItem -LiteralPath $cur -Force)',
+    '    if ($children.Count -eq 0) { return }',
+    '    [string[]]$names = @($children | ForEach-Object { [string]$_.Name })',
+    '    if ($names.Length -gt 1) { [Array]::Sort($names, [System.StringComparer]::Ordinal) }',
+    '    foreach ($nm in $names) {',
+    '      $full = [IO.Path]::Combine($cur, $nm)',
+    '      $r = if ($rel) { "$rel/$nm" } else { $nm }',
+    '      $ci = Get-Item -LiteralPath $full -Force',
+    '      if (($ci.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {',
+    '        [void]$lines.Add("L:$r")',
+    '      } elseif ($ci.PSIsContainer) {',
+    '        [void]$lines.Add("D:$r")',
+    '        Walk-Dir $full $r',
+    '      } else {',
+    '        $fh = Get-Sha256Hex $full',
+    '        [void]$lines.Add(("F:{0}:{1}:{2}" -f $r, $ci.Length, $fh))',
+    '      }',
+    '    }',
+    '  }',
+    '  Walk-Dir $target ""',
+    '  [string[]]$arr = @($lines | ForEach-Object { [string]$_ })',
+    '  $joined = [string]::Join("`n", $arr)',
+    '  $sha = [System.Security.Cryptography.SHA256]::Create()',
+    '  try {',
+    '    $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))',
+    '    return "DIR:" + ([System.BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant())',
+    '  } finally {',
+    '    $sha.Dispose()',
+    '  }',
+    '}',
+    '$recycled = New-Object System.Collections.ArrayList',
+    '$missing = New-Object System.Collections.ArrayList',
+    '$skippedChanged = New-Object System.Collections.ArrayList',
+    '$failed = New-Object System.Collections.ArrayList',
+    '$raw = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8',
+    '$parsed = $raw | ConvertFrom-Json',
+    '$items = if ($parsed -is [System.Array]) { $parsed } elseif ($null -ne $parsed) { @($parsed) } else { @() }',
+    'foreach ($entry in $items) {',
+    '  $p = [string]$entry.fullPath',
+    '  $vp = [string]$entry.vaultFullPath',
+    '  $exp = [string]$entry.expectedDigest',
+    '  $expIsDir = [bool]$entry.isDir',
+    '  try {',
+    '    $canon = [IO.Path]::GetFullPath($p)',
+    '    if (-not $canon.StartsWith($pubRoot, [System.StringComparison]::OrdinalIgnoreCase)) {',
+    '      [void]$skippedChanged.Add([PSCustomObject]@{ fullPath = $p; reason = "outside-public-desktop" })',
+    '      continue',
+    '    }',
+    '    if (-not (Test-Path -LiteralPath $canon)) {',
+    '      [void]$missing.Add($canon)',
+    '      continue',
+    '    }',
+    '    if (-not $vp -or -not (Test-Path -LiteralPath $vp)) {',
+    '      [void]$skippedChanged.Add([PSCustomObject]@{ fullPath = $canon; reason = "vault-copy-missing" })',
+    '      continue',
+    '    }',
+    '    $it = Get-Item -LiteralPath $canon -Force',
+    '    $isReparse = (($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)',
+    '    if ($isReparse) {',
+    '      [void]$skippedChanged.Add([PSCustomObject]@{ fullPath = $canon; reason = "reparse-point-skipped" })',
+    '      continue',
+    '    }',
+    '    $actualIsDir = ($it.PSIsContainer -and -not $isReparse)',
+    '    if ($actualIsDir -ne $expIsDir) {',
+    '      [void]$skippedChanged.Add([PSCustomObject]@{ fullPath = $canon; reason = "type-changed-after-confirm" })',
+    '      continue',
+    '    }',
+    '    $livePub = Get-PathDigest $canon',
+    '    $liveVault = Get-PathDigest $vp',
+    '    if ($livePub -eq "REPARSE_SKIPPED" -or $liveVault -eq "REPARSE_SKIPPED") {',
+    '      [void]$skippedChanged.Add([PSCustomObject]@{ fullPath = $canon; reason = "reparse-point-skipped" })',
+    '      continue',
+    '    }',
+    '    if (-not $livePub -or -not $liveVault -or ($livePub -ne $liveVault) -or ($exp -and ($livePub -ne $exp))) {',
+    '      [void]$skippedChanged.Add([PSCustomObject]@{ fullPath = $canon; reason = "changed-after-confirm" })',
+    '      continue',
+    '    }',
+    '    if ($actualIsDir) {',
+    '      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($canon, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)',
+    '    } else {',
+    '      [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($canon, [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs, [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)',
+    '    }',
+    '    if (-not (Test-Path -LiteralPath $canon)) {',
+    '      [void]$recycled.Add($canon)',
+    '    } else {',
+    '      [void]$failed.Add([PSCustomObject]@{ fullPath = $canon; reason = "still-exists-after-recycle" })',
+    '    }',
+    '  } catch {',
+    '    [void]$failed.Add([PSCustomObject]@{ fullPath = $p; reason = $_.Exception.Message })',
+    '  }',
+    '}',
+    '$outObj = [PSCustomObject]@{ recycled = @($recycled.ToArray()); missing = @($missing.ToArray()); skippedChanged = @($skippedChanged.ToArray()); failed = @($failed.ToArray()) }',
+    '$json = $outObj | ConvertTo-Json -Depth 6',
+    '[System.IO.File]::WriteAllText($resultPath, $json, (New-Object System.Text.UTF8Encoding($false)))',
+  ].join('\r\n');
+}
+
+async function runPublicDesktopCleanupWithRunner(storageInst, rawItems, runElevatedFn) {
+  const { verified, missingPaths, skippedChanged } = storageInst.verifyPublicDesktopCopiedItems(rawItems);
+  const allMissing = [...missingPaths];
+  const allSkipped = [...skippedChanged];
+
+  if (!verified.length) {
+    return {
+      ok: allSkipped.length === 0,
+      removedCount: 0,
+      recycledPaths: [],
+      missingPaths: allMissing,
+      skippedChanged: allSkipped,
+      failedPaths: [],
+      canceled: false,
+      uacInvoked: false,
+    };
+  }
+
+  const publicDesktopDir = storageInst.getPublicDesktopDir();
+  const nonce = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const tmpScript = path.join(os.tmpdir(), `desktag-pubclean-${nonce}.ps1`);
+  const tmpList = path.join(os.tmpdir(), `desktag-pubclean-${nonce}.json`);
+  const tmpResult = path.join(os.tmpdir(), `desktag-pubclean-${nonce}.result.json`);
+  const manifestEntries = verified.map(it => ({
+    fullPath: it.fullPath,
+    vaultFullPath: it.vaultFullPath,
+    expectedDigest: it.digest || '',
+    isDir: !!it.isDir,
+  }));
+
+  const recycledPaths = [];
+  const failedPaths = [];
+  let canceled = false;
+
+  try {
+    fs.writeFileSync(tmpList, JSON.stringify(manifestEntries), 'utf8');
+    const psBody = buildPublicDesktopCleanupPs1({
+      publicDesktopDir,
+      manifestJsonPath: tmpList,
+      resultJsonPath: tmpResult,
+    });
+    fs.writeFileSync(tmpScript, '\uFEFF' + psBody, 'utf8');
+
+    const runOutcome = await runElevatedFn({
+      tmpScript,
+      tmpList,
+      tmpResult,
+      manifestEntries,
+      publicDesktopDir,
+    });
+
+    if (runOutcome && runOutcome.canceled) {
+      canceled = true;
+    }
+
+    if (fs.existsSync(tmpResult)) {
+      const parsed = JSON.parse(fs.readFileSync(tmpResult, 'utf8'));
+      const toArr = v => (Array.isArray(v) ? v : (v ? [v] : []));
+      for (const p of toArr(parsed.recycled)) recycledPaths.push(String(p));
+      for (const p of toArr(parsed.missing)) allMissing.push({ fullPath: String(p), reason: 'missing-at-exec' });
+      for (const sc of toArr(parsed.skippedChanged)) {
+        allSkipped.push(typeof sc === 'string' ? { fullPath: sc, reason: 'changed-after-confirm' } : sc);
+      }
+      for (const fl of toArr(parsed.failed)) {
+        failedPaths.push(typeof fl === 'string' ? { fullPath: fl, reason: 'recycle-failed' } : fl);
+      }
+    } else {
+      // Result file missing => UAC prompt was denied/canceled or elevated script failed to start
+      canceled = true;
+      for (const it of verified) {
+        if (fs.existsSync(it.fullPath)) failedPaths.push({ fullPath: it.fullPath, reason: 'uac-canceled-or-denied' });
+      }
+    }
+  } catch (err) {
+    canceled = true;
+    for (const it of verified) {
+      if (fs.existsSync(it.fullPath)) failedPaths.push({ fullPath: it.fullPath, reason: err?.message || 'exec-error' });
+    }
+  } finally {
+    try { if (fs.existsSync(tmpScript)) fs.unlinkSync(tmpScript); } catch {}
+    try { if (fs.existsSync(tmpList)) fs.unlinkSync(tmpList); } catch {}
+    try { if (fs.existsSync(tmpResult)) fs.unlinkSync(tmpResult); } catch {}
+  }
+
+  return {
+    ok: !canceled && failedPaths.length === 0 && allSkipped.length === 0,
+    removedCount: recycledPaths.length,
+    recycledPaths,
+    missingPaths: allMissing,
+    skippedChanged: allSkipped,
+    failedPaths,
+    canceled,
+    uacInvoked: true,
+  };
 }
 
 module.exports = {
@@ -2168,4 +4021,21 @@ module.exports = {
   DEFAULT_TAG_EXTENSIONS,
   SYSTEM_DESKTOP_ICONS,
   classifyFile,
+  CrossVolumeMoveError,
+  safeMoveSync,
+  safeMoveAsync,
+  safeCopySync,
+  safeReplaceFileSync,
+  cleanupAbandonedStagingSync,
+  getStagingDirForPair,
+  getPayloadDir,
+  readStageMeta,
+  verifyStagingCompletenessSync,
+  computeFileSha256Sync,
+  computePathDigestSummary,
+  resumePendingStageSync,
+  resumePendingStageAsync,
+  recoverShortcutReplaceSync,
+  buildPublicDesktopCleanupPs1,
+  runPublicDesktopCleanupWithRunner,
 };
